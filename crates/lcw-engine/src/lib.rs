@@ -396,6 +396,7 @@ impl Engine {
         let crates = self.crate_graph(root);
         let ctx = ResolveContext {
             crates: crates.as_ref(),
+            root: Some(root),
         };
         let (mut graph, stats) = if self.config.cache.enabled && self.adapter.supports_incremental()
         {
@@ -1046,6 +1047,56 @@ mod tests {
         let cpp = Engine::new(cfg);
         let report = cpp.analyze(&root).unwrap();
         assert!(report.graph.node_count() >= 2, "a + b");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Qualified names derived from file paths are relative to the analyzed
+    /// root: analyzing an absolute root must not leak `Users::...::tmp::` into
+    /// every name (regression: Python, TypeScript and C++ did).
+    #[test]
+    fn path_derived_module_names_are_root_relative() {
+        use lcw_config::Language;
+        use std::fs;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let _lock = cache::CACHE_HOME_TEST_LOCK.lock().unwrap();
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("lcw-rel-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(root.join("pkg")).unwrap();
+        fs::create_dir_all(root.join("web")).unwrap();
+        fs::write(root.join("app.py"), "def helper():\n    return 1\n").unwrap();
+        fs::write(root.join("pkg/__init__.py"), "").unwrap();
+        fs::write(root.join("pkg/mod.py"), "def f():\n    return 1\n").unwrap();
+        fs::write(root.join("web/a.ts"), "export function h() { return 1; }\n").unwrap();
+        fs::write(root.join("lib.cpp"), "void c() {}\n").unwrap();
+
+        let cases = [
+            (Language::Python, vec!["app::helper", "pkg::mod::f"]),
+            (Language::Typescript, vec!["web::a::h"]),
+            (Language::Cpp, vec!["lib::c"]),
+        ];
+        for (language, expected) in cases {
+            let mut cfg = Config::default();
+            cfg.adapter.language = language;
+            cfg.cache.enabled = false;
+            let report = Engine::new(cfg).analyze(&root).unwrap();
+            let names: Vec<&str> = report
+                .graph
+                .nodes()
+                .map(|n| n.qualified_name.as_str())
+                .collect();
+            for want in expected {
+                assert!(
+                    names.contains(&want),
+                    "{language:?}: expected `{want}` in {names:?}"
+                );
+            }
+        }
 
         let _ = fs::remove_dir_all(&root);
     }

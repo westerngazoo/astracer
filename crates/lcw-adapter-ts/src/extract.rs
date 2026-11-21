@@ -16,12 +16,17 @@ use std::path::Path;
 
 use lcw_core::{
     AdapterError, CodeGraph, Edge, EdgeKind, FileId, Node, NodeFlags, NodeId, NodeKind, NodeStats,
-    SourceFile, SourceSpan,
+    ResolveContext, SourceFile, SourceSpan,
 };
 use tree_sitter::{Language, Node as TsNode, Parser, Tree};
 
 /// Parse a batch of TypeScript files into a single call graph.
-pub fn parse_typescript(files: &[SourceFile]) -> Result<CodeGraph, AdapterError> {
+///
+/// Module names come from each file's path relative to `ctx.root`.
+pub fn parse_typescript(
+    files: &[SourceFile],
+    ctx: &ResolveContext,
+) -> Result<CodeGraph, AdapterError> {
     // Both grammars expose identical node kinds; TSX just also accepts JSX, so
     // we pick per file extension and keep one parser instance.
     let ts_lang: Language = tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into();
@@ -46,7 +51,7 @@ pub fn parse_typescript(files: &[SourceFile]) -> Result<CodeGraph, AdapterError>
                 message: "tree-sitter produced no tree".into(),
             })?;
         let file = graph.intern_file(sf.path.clone());
-        let module_base = module_path_from(&sf.path);
+        let module_base = module_path_from(ctx.relative(&sf.path));
         parsed.push(Parsed {
             file,
             text: sf.text.clone(),

@@ -949,7 +949,10 @@ mod tests {
     fn parse_ws(files: &[(&str, &str)]) -> CodeGraph {
         let files: Vec<SourceFile> = files.iter().map(|(p, s)| SourceFile::new(*p, *s)).collect();
         let ws = workspace();
-        let ctx = ResolveContext { crates: Some(&ws) };
+        let ctx = ResolveContext {
+            crates: Some(&ws),
+            ..Default::default()
+        };
         RustTreeSitterAdapter::new()
             .parse_with(&files, &ctx)
             .unwrap()

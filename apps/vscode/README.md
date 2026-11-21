@@ -112,6 +112,26 @@ two sides do not bounce. Line clicks work even with the setting off; turn it
 off to stop both automatic directions. `livewalk.followCursor` is the older,
 one-way setting and still makes the panel follow the cursor on its own.
 
+## Advice in the Problems view
+
+**Livewalk: Run Advice** runs `lcw advise --json` for the project of the active
+file (root and language resolved as in *Open Graph Here*) and puts every
+finding that has a `file:line` in the **Problems** view: P0 as a warning, P1
+as information, P2 as a hint (advice never shows as an error). The message is
+the title, then *Why* and *Fix*; the code is the finding's kind
+(`n_plus_one`, `god_type`, ...) and the other sites (call sites, handlers) are
+related locations you can click. A notification sums it up
+(`19 findings: 0 P0, 11 P1, 8 P2`).
+
+**Livewalk: Show Advice** lists every finding of the project ranked, the
+crate-level ones without a source line included (`crate_blast_radius`,
+`crate_not_shipped`); picking one with a location opens it. **Livewalk: Clear
+Advice** removes them all.
+
+Lines are the analyzed ones: after edits a diagnostic can sit a few lines off
+until the next run. With `livewalk.advise.onSave` on, saving a file of a
+project that already has advice re-runs it in the background.
+
 ## Build and install
 
 Needs Rust (with the `wasm32-unknown-unknown` target), `trunk`, Node 20+ and npm.
@@ -132,25 +152,25 @@ npm run media
 npm run package
 ```
 
-Install the result (`apps/vscode/livewalk-0.3.1.vsix`) into Cursor or VS Code:
+Install the result (`apps/vscode/livewalk-0.4.0.vsix`) into Cursor or VS Code:
 
 ```sh
-cursor --install-extension apps/vscode/livewalk-0.3.1.vsix
+cursor --install-extension apps/vscode/livewalk-0.4.0.vsix
 ```
 
 ```sh
-code --install-extension apps/vscode/livewalk-0.3.1.vsix
+code --install-extension apps/vscode/livewalk-0.4.0.vsix
 ```
 
 If the `cursor` or `code` command is not on your PATH, the binaries are inside
 the app bundles:
 
 ```sh
-/Applications/Cursor.app/Contents/Resources/app/bin/cursor --install-extension apps/vscode/livewalk-0.3.1.vsix
+/Applications/Cursor.app/Contents/Resources/app/bin/cursor --install-extension apps/vscode/livewalk-0.4.0.vsix
 ```
 
 ```sh
-"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code" --install-extension apps/vscode/livewalk-0.3.1.vsix
+"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code" --install-extension apps/vscode/livewalk-0.4.0.vsix
 ```
 
 Then reload the window (*Developer: Reload Window*).
@@ -168,6 +188,9 @@ Then make `lcw` reachable: put `target/release` on your PATH, or set
 | **Livewalk: Show Flow to Here** | Shortest call path from an entry point to the function under the cursor (`lcw flow`), as a quick pick; picking a hop jumps to it. Also in the editor context menu for Rust. |
 | **Livewalk: Show Callers of Function at Cursor** | Direct callers with every call site (`lcw callers`); picking one jumps to the call. |
 | **Livewalk: Toggle Caller CodeLens** | Turns `livewalk.codeLens` on or off. |
+| **Livewalk: Run Advice** | `lcw advise` findings for the active file's project in the Problems view (see *Advice*). |
+| **Livewalk: Show Advice** | Every finding of the project, ranked, as a quick pick; picking one jumps to it. |
+| **Livewalk: Clear Advice** | Removes the advice diagnostics. |
 
 With CodeLens on, every function gets `N callers · impact` above it (one
 `lcw symbols` call per file, about 40 ms on a cached 1300-function repo).
@@ -185,6 +208,8 @@ and entry points within `livewalk.impactDepth` hops (`lcw impact`).
 | `livewalk.codeLens` | `false` | Show `N callers · impact` above functions. |
 | `livewalk.codeLensLanguages` | `["rust"]` | Language ids that get the CodeLens. |
 | `livewalk.impactDepth` | `3` | Caller hops for the impact lens. |
+| `livewalk.advise.onSave` | `false` | Re-run advice for a project when one of its files is saved (once advice ran for it). |
+| `livewalk.advise.excludeTests` | `true` | Leave test and example code out of advice (`--exclude-tests`). |
 | `livewalk.ollamaModel` | `""` | Ollama model for **Explain** (falls back to `$OLLAMA_MODEL`, then `qwen2.5-coder:7b`). |
 
 **Explain** with Gemini reads `GEMINI_API_KEY` from the environment the editor

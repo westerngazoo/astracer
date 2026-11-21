@@ -2,7 +2,7 @@
   "name": "livewalk",
   "displayName": "Livewalk (Live Code Walk)",
   "description": "Call graph, Code and Flow views for your workspace, with jump-to-source, caller CodeLens and flow-to-here, powered by the lcw CLI.",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "publisher": "livewalk",
   "license": "MIT OR Apache-2.0",
   "repository": {
@@ -57,6 +57,21 @@
       {
         "command": "livewalk.toggleCodeLens",
         "title": "Toggle Caller CodeLens",
+        "category": "Livewalk"
+      },
+      {
+        "command": "livewalk.runAdvice",
+        "title": "Run Advice",
+        "category": "Livewalk"
+      },
+      {
+        "command": "livewalk.showAdvice",
+        "title": "Show Advice",
+        "category": "Livewalk"
+      },
+      {
+        "command": "livewalk.clearAdvice",
+        "title": "Clear Advice",
         "category": "Livewalk"
       }
     ],
@@ -159,6 +174,16 @@
           "type": "string",
           "default": "",
           "markdownDescription": "Ollama model for **Explain** (empty: `$OLLAMA_MODEL`, else `qwen2.5-coder:7b`). Gemini reads `$GEMINI_API_KEY` from the editor's environment."
+        },
+        "livewalk.advise.onSave": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Re-run **Livewalk: Run Advice** for a project when one of its files is saved, once advice has been run for it."
+        },
+        "livewalk.advise.excludeTests": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Leave test and example code out of **Run Advice** (`lcw advise --exclude-tests`)."
         }
       }
     }
@@ -167,7 +192,7 @@
     "build": "tsc -p .",
     "watch": "tsc -w -p .",
     "media": "node scripts/copy-media.js",
-    "test": "npm run build && node --test out/test/protocol.test.js out/test/webviewHtml.test.js out/test/roots.test.js out/test/relocate.test.js",
+    "test": "npm run build && node --test out/test/protocol.test.js out/test/webviewHtml.test.js out/test/roots.test.js out/test/relocate.test.js out/test/advice.test.js",
     "package": "npm run build && npx --yes @vscode/vsce package --no-dependencies"
   },
   "devDependencies": {

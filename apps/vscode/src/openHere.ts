@@ -50,7 +50,7 @@ export function projectRootFor(target: string, isDir = isDirectory(target)): str
  * file's, else the user's pick. `null` when the user dismissed the pick;
  * `undefined` lets `lcw` use `livewalk.toml`'s.
  */
-async function chooseLanguage(lcw: Lcw, root: string, file?: string): Promise<string | undefined | null> {
+export async function chooseLanguage(lcw: Lcw, root: string, file?: string): Promise<string | undefined | null> {
   let present: LanguageChoice[] = [];
   try {
     present = await lcw.json<LanguageChoice[]>(languagesArgs({ path: root }, root), { cwd: root });

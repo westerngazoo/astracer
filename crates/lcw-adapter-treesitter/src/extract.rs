@@ -14,6 +14,7 @@
 //! [`is_ubiquitous_method`]). A wrong edge is worse than a missing one.
 
 mod alias;
+pub mod cfg;
 mod infer;
 mod reexport;
 

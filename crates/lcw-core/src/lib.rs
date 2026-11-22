@@ -6,6 +6,7 @@
 //! `Copy` where possible (Principle II: data-driven, cache-friendly).
 
 pub mod adapter;
+pub mod control_flow;
 pub mod diagnostic;
 pub mod fragment;
 pub mod graph;
@@ -19,6 +20,9 @@ pub mod vertical;
 pub mod workspace;
 
 pub use adapter::{AdapterError, LanguageAdapter, ResolveContext};
+pub use control_flow::{
+    cfg_label, CfgEdge, CfgEdgeKind, CfgNode, CfgNodeKind, ControlFlow, LABEL_MAX, MAX_CFG_NODES,
+};
 pub use diagnostic::{Diagnostic, Severity};
 pub use fragment::{CallKind, FileFragment, RawCall, ReExport, TypeAlias};
 pub use graph::{

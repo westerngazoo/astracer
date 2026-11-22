@@ -6,6 +6,7 @@
 
 mod extract;
 
+pub use extract::cfg::control_flow;
 pub use extract::module_path_from;
 
 use lcw_core::{

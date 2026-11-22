@@ -13,7 +13,9 @@ use lcw_core::{AnalysisReport, SourceSnippet};
 use lcw_engine::{Engine, EngineError, Progress as EngineProgress};
 use lcw_layout::LayoutParams;
 
-use crate::{AnalyzeArgs, GraphView, LanguageChoice, Progress, ReadSourceSnippetArgs};
+use crate::{
+    AnalyzeArgs, ControlFlowArgs, GraphView, LanguageChoice, Progress, ReadSourceSnippetArgs,
+};
 
 /// Context lines around a snippet's span, and the cap on returned lines.
 const SNIPPET_CONTEXT: u32 = 5;
@@ -193,6 +195,32 @@ pub fn read_source_snippet(args: &ReadSourceSnippetArgs) -> Result<SourceSnippet
             format!("could not read {path} (from {})", args.file)
         }
     })
+}
+
+/// The control-flow diagram of `args.symbol` in the repository at
+/// `args.path` (ADR 0002): the saved graph when fresh, else an analysis, then
+/// the function's file as it is now. Errors are messages for the user.
+pub fn control_flow(args: &ControlFlowArgs) -> Result<lcw_core::ControlFlowView, String> {
+    let root = canonical_root(&args.path)?;
+    let language = args
+        .language
+        .as_deref()
+        .map(|l| {
+            l.parse::<Language>()
+                .map_err(|e| format!("invalid language: {e}"))
+        })
+        .transpose()?;
+    let opts = lcw_agent::LoadOptions {
+        language,
+        ..Default::default()
+    };
+    let repo = lcw_agent::load(&root, &opts).map_err(|e| format!("{e:#}"))?;
+    let id = repo
+        .graph
+        .node_by_qualified(&args.symbol)
+        .ok_or_else(|| format!("`{}` is not in the graph; analyze again", args.symbol))?;
+    let cf = lcw_agent::cfg::control_flow(&repo, id).map_err(|e| e.message())?;
+    Ok(lcw_agent::cfg::control_flow_view(&repo.graph, id, &cf))
 }
 
 #[cfg(test)]

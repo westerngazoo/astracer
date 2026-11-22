@@ -91,6 +91,44 @@ pub struct ControlFlow {
     pub truncated: bool,
 }
 
+/// A graph function a box calls, to jump to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CfgCallee {
+    pub qualified_name: String,
+    /// `file:line` of its definition.
+    pub at: String,
+}
+
+/// One box as front ends receive it: a [`CfgNode`] plus the graph callees
+/// whose call sites fall in its lines.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CfgViewNode {
+    pub id: u32,
+    pub kind: CfgNodeKind,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
+    /// `[start, end]`, 1-based and inclusive.
+    pub lines: [u32; 2],
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calls: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub callees: Vec<CfgCallee>,
+}
+
+/// A function's control flow as `lcw cfg --json`, the MCP `cfg` tool and the
+/// desktop host hand it to front ends (the schema-1 envelope aside).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ControlFlowView {
+    /// The function's qualified name.
+    pub function: String,
+    /// `file:start-end` of its definition.
+    pub at: String,
+    pub nodes: Vec<CfgViewNode>,
+    pub edges: Vec<CfgEdge>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+}
+
 /// Most boxes in one diagram; a bigger function is cut so it stays readable.
 pub const MAX_CFG_NODES: usize = 200;
 

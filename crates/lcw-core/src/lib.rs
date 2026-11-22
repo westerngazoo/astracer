@@ -21,7 +21,8 @@ pub mod workspace;
 
 pub use adapter::{AdapterError, LanguageAdapter, ResolveContext};
 pub use control_flow::{
-    cfg_label, CfgEdge, CfgEdgeKind, CfgNode, CfgNodeKind, ControlFlow, LABEL_MAX, MAX_CFG_NODES,
+    cfg_label, CfgCallee, CfgEdge, CfgEdgeKind, CfgNode, CfgNodeKind, CfgViewNode, ControlFlow,
+    ControlFlowView, LABEL_MAX, MAX_CFG_NODES,
 };
 pub use diagnostic::{Diagnostic, Severity};
 pub use fragment::{CallKind, FileFragment, RawCall, ReExport, TypeAlias};

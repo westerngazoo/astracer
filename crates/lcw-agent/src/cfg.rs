@@ -4,8 +4,8 @@
 
 use std::path::PathBuf;
 
-use lcw_core::{CodeGraph, ControlFlow, NodeId, NodeKind};
-use serde_json::{json, Map, Value};
+use lcw_core::{CfgCallee, CfgViewNode, CodeGraph, ControlFlow, ControlFlowView, NodeId, NodeKind};
+use serde_json::Value;
 
 use crate::json::{at, with_schema};
 use crate::Repo;
@@ -97,55 +97,43 @@ pub fn callees_by_box(g: &CodeGraph, id: NodeId, cf: &ControlFlow) -> Vec<Vec<No
         .collect()
 }
 
-/// `cfg` JSON: `{function, at, nodes:[{id, kind, label?, lines, calls?,
-/// callees?}], edges:[{from, to, kind, label?}], truncated?}`. Not cut by a
-/// token budget: a diagram with missing boxes would lie about its paths
-/// (the builder already caps it at 200 boxes).
-pub fn control_flow_json(g: &CodeGraph, id: NodeId, cf: &ControlFlow) -> Value {
+/// The front-end view of `cf` (graph node `id`): every box with its graph
+/// callees (see [`callees_by_box`]).
+pub fn control_flow_view(g: &CodeGraph, id: NodeId, cf: &ControlFlow) -> ControlFlowView {
     let callees = callees_by_box(g, id, cf);
-    let nodes: Vec<Value> = cf
+    let nodes = cf
         .nodes
         .iter()
-        .zip(&callees)
-        .map(|(n, cs)| {
-            let mut o = Map::new();
-            o.insert("id".into(), json!(n.id));
-            o.insert(
-                "kind".into(),
-                serde_json::to_value(n.kind).unwrap_or(Value::Null),
-            );
-            if !n.label.is_empty() {
-                o.insert("label".into(), json!(n.label));
-            }
-            o.insert("lines".into(), json!([n.start_line, n.end_line]));
-            if !n.calls.is_empty() {
-                o.insert("calls".into(), json!(n.calls));
-            }
-            if !cs.is_empty() {
-                let list: Vec<Value> = cs
-                    .iter()
-                    .map(|&c| json!({ "qualified_name": g.node(c).qualified_name, "at": at(g, c) }))
-                    .collect();
-                o.insert("callees".into(), Value::Array(list));
-            }
-            Value::Object(o)
+        .zip(callees)
+        .map(|(n, cs)| CfgViewNode {
+            id: n.id,
+            kind: n.kind,
+            label: n.label.clone(),
+            lines: [n.start_line, n.end_line],
+            calls: n.calls.clone(),
+            callees: cs
+                .into_iter()
+                .map(|c| CfgCallee {
+                    qualified_name: g.node(c).qualified_name.clone(),
+                    at: at(g, c),
+                })
+                .collect(),
         })
         .collect();
-    let edges: Vec<Value> = cf
-        .edges
-        .iter()
-        .map(|e| serde_json::to_value(e).unwrap_or(Value::Null))
-        .collect();
-    let mut o = Map::new();
-    o.insert("function".into(), json!(g.node(id).qualified_name));
-    let start = at(g, id);
-    o.insert("at".into(), json!(format!("{start}-{}", cf.end_line)));
-    o.insert("nodes".into(), Value::Array(nodes));
-    o.insert("edges".into(), Value::Array(edges));
-    if cf.truncated {
-        o.insert("truncated".into(), json!(true));
+    ControlFlowView {
+        function: g.node(id).qualified_name.clone(),
+        at: format!("{}-{}", at(g, id), cf.end_line),
+        nodes,
+        edges: cf.edges.clone(),
+        truncated: cf.truncated,
     }
-    with_schema(Value::Object(o))
+}
+
+/// `cfg` JSON: a schema-1 [`ControlFlowView`]. Not cut by a token budget: a
+/// diagram with missing boxes would lie about its paths (the builder
+/// already caps it at 200 boxes).
+pub fn control_flow_json(g: &CodeGraph, id: NodeId, cf: &ControlFlow) -> Value {
+    with_schema(serde_json::to_value(control_flow_view(g, id, cf)).unwrap_or(Value::Null))
 }
 
 #[cfg(test)]
@@ -210,7 +198,7 @@ mod tests {
         let v = control_flow_json(&g, f, &cf);
         assert_eq!(v["function"], "crate::f");
         assert_eq!(v["nodes"][3]["callees"][1]["qualified_name"], "crate::save");
-        assert_eq!(v["nodes"][3]["lines"], json!([6, 8]));
+        assert_eq!(v["nodes"][3]["lines"], serde_json::json!([6, 8]));
         assert!(v["nodes"][0].get("callees").is_none(), "{v}");
         assert!(v.get("truncated").is_none());
     }

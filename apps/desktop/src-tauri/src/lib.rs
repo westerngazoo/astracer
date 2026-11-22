@@ -82,6 +82,24 @@ fn read_source_snippet(
     })
 }
 
+/// The control-flow diagram of one function (ADR 0002), off the UI thread:
+/// it may analyze the repository first.
+#[tauri::command]
+async fn control_flow(
+    path: String,
+    symbol: String,
+    language: Option<String>,
+) -> Result<lcw_core::ControlFlowView, String> {
+    let args = lcw_desktop_api::ControlFlowArgs {
+        path,
+        symbol,
+        language,
+    };
+    tauri::async_runtime::spawn_blocking(move || host::control_flow(&args))
+        .await
+        .map_err(|e| format!("control flow task failed: {e}"))?
+}
+
 /// Ask an LLM to explain a function from the assembled [`llm::ExplainContext`].
 ///
 /// `provider` is `ollama` or `gemini`. Runs on the blocking pool so the webview
@@ -133,7 +151,8 @@ pub fn run() {
             analyze_repo,
             discover_repo_languages,
             read_source_snippet,
-            explain_function
+            explain_function,
+            control_flow
         ])
         .run(tauri::generate_context!())
         .expect("error while running Live Code Walk");

@@ -32,7 +32,12 @@ use serde::{Deserialize, Serialize};
 /// loops and test code until the file changed.
 ///
 /// 5: calls record whether they are `.await`ed directly.
-pub(crate) const CACHE_VERSION: u32 = 5;
+///
+/// 6: resolution drops generic arguments from call paths
+/// (`Multivector::<A, T>::zero` binds as `Multivector::zero`, ADR 0001). The
+/// fragments are unchanged, but this version is part of the stored graph's
+/// extractor id, so a graph resolved by version 5 is rebuilt.
+pub(crate) const CACHE_VERSION: u32 = 6;
 
 /// File name of the cache document inside the cache directory.
 const CACHE_FILE: &str = "fragments.json";

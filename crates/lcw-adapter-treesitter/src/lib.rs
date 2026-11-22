@@ -235,6 +235,72 @@ mod tests {
         assert_eq!(callees.len(), 3);
     }
 
+    /// The targets of `from`'s outgoing edges, by qualified name.
+    fn callee_names(g: &CodeGraph, from: &str) -> Vec<String> {
+        let f = g.node_by_qualified(from).expect("caller present");
+        let mut v: Vec<String> = g
+            .neighbors_out(f)
+            .map(|c| g.node(c).qualified_name.clone())
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn turbofish_calls_bind_like_their_plain_path() {
+        // ADR 0001 step 1: generic arguments are not part of the qualifier.
+        let g = parse(
+            r#"
+            struct Multivector<A, T>(A, T);
+            impl<A, T> Multivector<A, T> {
+                fn zero() -> Self { todo!() }
+                fn make() -> Self { todo!() }
+            }
+            fn f() {
+                let _a = Multivector::<u8, f64>::zero();
+                let _b = Multivector::<Vec<u8>, std::vec::Vec<f64>>::make();
+            }
+            "#,
+        );
+        assert_eq!(
+            callee_names(&g, "crate::f"),
+            vec!["crate::Multivector::make", "crate::Multivector::zero"]
+        );
+    }
+
+    #[test]
+    fn turbofish_on_a_foreign_type_stays_external() {
+        // Stripping `::<u8>` must not drop the qualifier: `Vec` is not ours.
+        let g = parse(
+            r#"
+            struct Mine;
+            impl Mine { fn new() -> Self { Mine } }
+            fn f() { let _v = Vec::<u8>::new(); }
+            "#,
+        );
+        assert_eq!(callee_names(&g, "crate::f"), vec!["Vec::<u8>::new"]);
+    }
+
+    #[test]
+    fn qualified_self_paths_are_not_stripped_into_bare_calls() {
+        // `<T as Trait>::make()` names a trait item on some `T`. Removing the
+        // `<...>` would leave no qualifier and bind any `make` in the repo:
+        // an invented edge. It stays external.
+        let g = parse(
+            r#"
+            struct Other;
+            impl Other { fn make() -> Self { Other } }
+            fn f<T: Default>() { let _x = <T as Default>::default(); let _y = <T>::make(); }
+            "#,
+        );
+        let names = callee_names(&g, "crate::f");
+        assert!(
+            !names.contains(&"crate::Other::make".to_string()),
+            "{names:?}"
+        );
+        assert_eq!(names.len(), 2, "{names:?}");
+    }
+
     #[test]
     fn ambiguous_short_names_prefer_the_callers_crate() {
         // Two crates define `helper`; a call from crate `a` (a different

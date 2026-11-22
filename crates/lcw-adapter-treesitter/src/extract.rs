@@ -15,6 +15,7 @@
 
 mod infer;
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -1169,10 +1170,16 @@ fn resolve_spawn(
     rc: &RawCall,
     scope: &CallerScope,
 ) -> Option<NodeId> {
-    if let Some(id) = graph.node_by_qualified(&rc.path) {
+    // As written first: a spawned closure's synthetic name (`main::<spawned@L4>`)
+    // looks like generic arguments but is the exact key.
+    let plain = strip_turbofish(&rc.path);
+    let exact = graph
+        .node_by_qualified(&rc.path)
+        .or_else(|| graph.node_by_qualified(&plain));
+    if let Some(id) = exact {
         return (graph.node(id).kind != NodeKind::External).then_some(id);
     }
-    let qualifiers = path_qualifiers(&rc.path);
+    let qualifiers = path_qualifiers(&plain);
     let caller_crate = scope.module.split("::").next().unwrap_or("");
     let eligible: Vec<NodeId> = by_short
         .get(&rc.short)?
@@ -1209,9 +1216,15 @@ fn resolve_target(
         let key = call.path.clone();
         return graph.intern_node(&key, || Node::external(key.clone()));
     }
+    // Generic arguments are not qualifiers (ADR 0001 step 1); the external
+    // key below keeps the path as written.
+    let plain = strip_turbofish(&call.path);
     // Exact qualified match wins (helps `Type::assoc` and scoped paths).
     if call.path.contains("::") {
-        if let Some(id) = graph.node_by_qualified(&call.path) {
+        let exact = graph
+            .node_by_qualified(&call.path)
+            .or_else(|| graph.node_by_qualified(&plain));
+        if let Some(id) = exact {
             return id;
         }
     }
@@ -1220,7 +1233,7 @@ fn resolve_target(
             return id;
         }
     } else if let Some(cands) = by_short.get(&call.short) {
-        let mut qualifiers = path_qualifiers(&call.path);
+        let mut qualifiers = path_qualifiers(&plain);
         // `Self::f()` is `T::f()` for the impl's `T`.
         if let Some(ty) = &call.receiver {
             qualifiers.push(ty);
@@ -1399,6 +1412,36 @@ fn is_ubiquitous_method(name: &str) -> bool {
             | "uri" | "url" | "path" | "to_str" | "display" | "exists" | "is_file" | "is_dir"
             | "file_name" | "extension" | "parent" | "elapsed" | "as_secs" | "as_millis"
     )
+}
+
+/// A call path without its generic arguments: `Multivector::<A, T>::zero`
+/// becomes `Multivector::zero`, so the qualifier is the type, not `<A, T>`
+/// (ADR 0001 step 1). Nested arguments and `->` inside them are skipped.
+///
+/// A qualified-self path (`<T as Trait>::f`, `<T>::f`) is returned as
+/// written: its `<...>` *is* the qualifier, and dropping it would leave a
+/// bare `f` free to bind any same-named definition, an invented edge.
+fn strip_turbofish(path: &str) -> Cow<'_, str> {
+    if path.starts_with('<') || !path.contains('<') {
+        return Cow::Borrowed(path);
+    }
+    let mut out = String::with_capacity(path.len());
+    let mut depth = 0u32;
+    let mut prev = ' ';
+    for ch in path.chars() {
+        match ch {
+            '<' => depth += 1,
+            '>' if depth > 0 && prev != '-' => depth -= 1,
+            _ if depth == 0 => out.push(ch),
+            _ => {}
+        }
+        prev = ch;
+    }
+    // `A::<T>::f` is now `A::::f`.
+    while out.contains("::::") {
+        out = out.replace("::::", "::");
+    }
+    Cow::Owned(out.trim_end_matches("::").to_string())
 }
 
 /// The qualifying segments of a call path (`Calc::new` -> `["Calc"]`,
@@ -1880,4 +1923,36 @@ pub fn module_path_from(path: &Path) -> String {
 
 fn sanitize(s: &str) -> String {
     s.replace(['-', '.', ' '], "_")
+}
+
+#[cfg(test)]
+mod turbofish_tests {
+    use super::strip_turbofish;
+
+    #[test]
+    fn generic_arguments_are_dropped_from_call_paths() {
+        assert_eq!(
+            strip_turbofish("Multivector::<A, T>::zero"),
+            "Multivector::zero"
+        );
+        assert_eq!(strip_turbofish("Dual::<DualF>::new"), "Dual::new");
+        assert_eq!(
+            strip_turbofish("a::B::<Vec<u8>, std::vec::Vec<f64>>::f"),
+            "a::B::f"
+        );
+        assert_eq!(strip_turbofish("Box::<dyn Fn() -> u8>::new"), "Box::new");
+        assert_eq!(strip_turbofish("parse::<u32>"), "parse");
+    }
+
+    #[test]
+    fn paths_without_generics_or_with_a_qualified_self_are_untouched() {
+        assert_eq!(strip_turbofish("Calc::new"), "Calc::new");
+        assert_eq!(strip_turbofish("helper"), "helper");
+        assert_eq!(
+            strip_turbofish("<T as Default>::default"),
+            "<T as Default>::default"
+        );
+        assert_eq!(strip_turbofish("<T>::make"), "<T>::make");
+        assert_eq!(strip_turbofish(""), "");
+    }
 }

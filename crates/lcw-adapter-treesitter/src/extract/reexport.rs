@@ -5,6 +5,8 @@
 //! Only fully `pub` uses at module level count. A private or `pub(crate)` use
 //! is an import, and a `use` inside a function body is local to it.
 
+use std::collections::HashSet;
+
 use lcw_core::{FileId, ReExport};
 use tree_sitter::Node as TsNode;
 
@@ -141,4 +143,42 @@ fn absolute(path: &[String], module: &str) -> Option<String> {
         .chain(rest.iter().map(String::as_str))
         .collect();
     (!full.is_empty()).then(|| full.join("::"))
+}
+
+/// Every module path of the analyzed code (each prefix of a definition's
+/// module path) and the crate roots among them, to anchor relative `use`
+/// paths after extraction.
+pub(super) struct ModuleIndex {
+    modules: HashSet<String>,
+    roots: HashSet<String>,
+}
+
+impl ModuleIndex {
+    pub(super) fn new<'a>(module_paths: impl Iterator<Item = &'a str>) -> Self {
+        let mut modules = HashSet::new();
+        let mut roots = HashSet::new();
+        for path in module_paths.filter(|p| !p.is_empty()) {
+            let segs: Vec<&str> = path.split("::").collect();
+            roots.insert(segs[0].to_string());
+            for end in 1..=segs.len() {
+                modules.insert(segs[..end].join("::"));
+            }
+        }
+        ModuleIndex { modules, roots }
+    }
+
+    /// `target` as written in `module`, anchored the way Rust 2018 resolves
+    /// a `use` path: a head that is a crate root stays as is, a head naming a
+    /// submodule of `module` is prefixed with `module`, anything else (an
+    /// external crate) stays as is.
+    pub(super) fn anchor(&self, module: &str, target: &str) -> String {
+        let head = target.split("::").next().unwrap_or(target);
+        if self.roots.contains(head) {
+            return target.to_string();
+        }
+        if self.modules.contains(&format!("{module}::{head}")) {
+            return format!("{module}::{target}");
+        }
+        target.to_string()
+    }
 }

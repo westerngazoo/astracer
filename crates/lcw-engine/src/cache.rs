@@ -45,7 +45,11 @@ use serde::{Deserialize, Serialize};
 /// 8: fragments record `pub use` items (`FileFragment::exports`), carried
 /// into the graph's re-export table (ADR 0001 step 3a); a version-7 fragment
 /// would report no re-exports until the file changed.
-pub(crate) const CACHE_VERSION: u32 = 8;
+///
+/// 9: a relative `pub use` path naming a local submodule (`pub use
+/// world::Body;`) is anchored at it (`phys::world::Body`); graphs stored by
+/// version 8 keep the unanchored targets.
+pub(crate) const CACHE_VERSION: u32 = 9;
 
 /// File name of the cache document inside the cache directory.
 const CACHE_FILE: &str = "fragments.json";

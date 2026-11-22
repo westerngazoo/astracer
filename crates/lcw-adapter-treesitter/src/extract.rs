@@ -30,7 +30,7 @@ use tree_sitter::{Node as TsNode, Parser};
 
 use alias::{collect_aliases, AliasTable};
 use infer::{FileTypes, LocalTypes};
-use reexport::collect_exports;
+use reexport::{collect_exports, ModuleIndex};
 
 /// Parse a batch of Rust files into a single call graph.
 ///
@@ -157,11 +157,7 @@ pub fn resolve_fragments_with(fragments: &[FileFragment], ctx: &ResolveContext) 
         for alias in &frag.aliases {
             aliases.add(alias, home.0);
         }
-        for export in &frag.exports {
-            let mut export = export.clone();
-            export.span = with_file(export.span, file);
-            graph.add_export(export);
-        }
+
         for def in &frag.defs {
             let mut node = def.clone();
             node.span = with_file(node.span, file);
@@ -181,6 +177,19 @@ pub fn resolve_fragments_with(fragments: &[FileFragment], ctx: &ResolveContext) 
     for ids in by_short.values_mut() {
         ids.sort_unstable_by_key(|id| id.0);
         ids.dedup();
+    }
+
+    // Re-exports, once every module is known: a relative `use` path
+    // (`pub use world::Body;`) is anchored at the local module it names.
+    let modules = ModuleIndex::new(graph.nodes().map(|n| n.module_path.as_str()));
+    for frag in fragments {
+        let file = graph.intern_file(frag.path.clone());
+        for export in &frag.exports {
+            let mut export = export.clone();
+            export.span = with_file(export.span, file);
+            export.target = modules.anchor(&export.module, &export.target);
+            graph.add_export(export);
+        }
     }
 
     // Pass 2: calls / edges.

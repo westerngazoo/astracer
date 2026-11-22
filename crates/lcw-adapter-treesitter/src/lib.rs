@@ -476,6 +476,34 @@ mod tests {
     }
 
     #[test]
+    fn a_use_path_naming_a_local_module_is_anchored_in_its_crate() {
+        // Rust 2018 uniform paths: `pub use world::Body;` in `phys`'s lib.rs
+        // names the local module `phys::world` when there is one; a path
+        // whose head is a crate (`other::X`) or nothing known stays as is.
+        let g = RustTreeSitterAdapter::new()
+            .parse(&[
+                SourceFile::new(
+                    "crates/phys/src/lib.rs",
+                    "pub mod world;\npub use world::Body;\npub use other::X;\npub use nowhere::Y;\npub use world::*;",
+                ),
+                SourceFile::new(
+                    "crates/phys/src/world.rs",
+                    "pub struct Body; impl Body { pub fn new() -> Self { Body } }",
+                ),
+                SourceFile::new("crates/other/src/lib.rs", "pub fn f() {}"),
+                // A local submodule named like a crate: the crate wins, as
+                // in rustc, where a use path's head is an external crate first.
+                SourceFile::new("crates/phys/src/other.rs", "pub fn g() {}"),
+            ])
+            .unwrap();
+        let targets: Vec<&str> = g.exports().iter().map(|e| e.target.as_str()).collect();
+        assert_eq!(
+            targets,
+            vec!["phys::world::Body", "other::X", "nowhere::Y", "phys::world"]
+        );
+    }
+
+    #[test]
     fn resolved_graphs_carry_re_exports_with_real_file_ids() {
         let g = RustTreeSitterAdapter::new()
             .parse(&[

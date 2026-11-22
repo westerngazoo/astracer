@@ -533,8 +533,10 @@ fn has_try(s: TsNode) -> bool {
     false
 }
 
-/// Function and method calls in `s`, as written, in source order, without
-/// repeats; calls inside closures and `async` blocks are left out.
+/// Function and method calls in `s`, in reading order, without repeats;
+/// calls inside closures and `async` blocks are left out. A method call is
+/// `x.method` when its receiver is a plain name or field path, else
+/// `.method`, so a chain reads `v.iter`, `.map`, `.collect`.
 fn calls_in(s: TsNode, text: &str) -> Vec<String> {
     let mut found: Vec<(usize, String)> = Vec::new();
     let mut stack = vec![s];
@@ -544,9 +546,9 @@ fn calls_in(s: TsNode, text: &str) -> Vec<String> {
         }
         if n.kind() == "call_expression" {
             if let Some(f) = n.child_by_field_name("function") {
-                let name = cfg_label(&node_text(f, text));
-                if !found.iter().any(|(_, x)| *x == name) {
-                    found.push((n.start_byte(), name));
+                let name = call_name(f, text);
+                if !name.is_empty() && !found.iter().any(|(_, x)| *x == name) {
+                    found.push((f.end_byte(), name));
                 }
             }
         }
@@ -555,6 +557,31 @@ fn calls_in(s: TsNode, text: &str) -> Vec<String> {
     }
     found.sort_by_key(|(at, _)| *at);
     found.into_iter().map(|(_, n)| n).collect()
+}
+
+/// How a call's callee reads in a box (see [`calls_in`]).
+fn call_name(f: TsNode, text: &str) -> String {
+    let f = match f.kind() {
+        // `parse::<u32>(…)`: the generic arguments are not the name.
+        "generic_function" => f.child_by_field_name("function").unwrap_or(f),
+        _ => f,
+    };
+    if f.kind() != "field_expression" {
+        return cfg_label(&node_text(f, text));
+    }
+    let method = f
+        .child_by_field_name("field")
+        .map(|m| node_text(m, text))
+        .unwrap_or_default();
+    let receiver = f.child_by_field_name("value");
+    let plain = receiver.is_some_and(|r| {
+        matches!(r.kind(), "identifier" | "self" | "field_expression")
+            && !node_text(r, text).contains(['(', '\n'])
+    });
+    match receiver {
+        Some(r) if plain => cfg_label(&format!("{}.{method}", node_text(r, text))),
+        _ => format!(".{method}"),
+    }
 }
 
 fn first_line(n: TsNode) -> u32 {
@@ -611,6 +638,16 @@ mod tests {
         assert_eq!(block.calls, vec!["load", "a.save", "log"]);
         assert_eq!(block.label, "let a = load();");
         assert_eq!((cf.start_line, cf.end_line), (1, 5));
+    }
+
+    #[test]
+    fn method_chains_read_as_one_call_per_link() {
+        let src = "fn f(v: Vec<u8>, s: S) {\n    let n = v.iter().map(conv).collect::<Vec<_>>();\n    s.inner.flush();\n    parse::<u32>(x);\n}\n";
+        let cf = cfg(src, "f");
+        assert_eq!(
+            cf.nodes[2].calls,
+            vec!["v.iter", ".map", ".collect", "s.inner.flush", "parse"]
+        );
     }
 
     #[test]

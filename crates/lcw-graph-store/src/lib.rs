@@ -60,8 +60,25 @@ pub fn write_with_meta(
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let mut conn = Connection::open(path)?;
-    conn.execute_batch("PRAGMA journal_mode=WAL;")?;
+    let mut conn = match open_for_write(path) {
+        Ok(conn) => conn,
+        // Not a database at all (a damaged or foreign file): the store is a
+        // cache lcw owns, so replace it rather than fail on every analyze.
+        Err(StoreError::Sqlite(rusqlite::Error::SqliteFailure(e, _)))
+            if e.code == rusqlite::ErrorCode::NotADatabase =>
+        {
+            for suffix in ["", "-wal", "-shm"] {
+                let mut p = path.as_os_str().to_owned();
+                p.push(suffix);
+                match std::fs::remove_file(&p) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                    _ => {}
+                }
+            }
+            open_for_write(path)?
+        }
+        Err(e) => return Err(e),
+    };
     let tx = conn.transaction()?;
     // Recreate rather than clear, so a store with an older layout is upgraded.
     tx.execute_batch(
@@ -147,6 +164,14 @@ pub fn write_with_meta(
     }
     tx.commit()?;
     Ok(())
+}
+
+/// Open `path` for writing in WAL mode; the pragma is the first statement, so
+/// a file that is not a database fails here.
+fn open_for_write(path: &Path) -> Result<Connection, StoreError> {
+    let conn = Connection::open(path)?;
+    conn.execute_batch("PRAGMA journal_mode=WAL;")?;
+    Ok(conn)
 }
 
 /// Load a full snapshot from `path`.
@@ -560,6 +585,16 @@ mod tests {
         ));
         write(&path, &GraphSnapshot::default()).unwrap();
         assert!(read(&path).is_ok());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_store_is_refused_then_replaced_on_write() {
+        let path = temp_db();
+        std::fs::write(&path, b"not a graph store").unwrap();
+        assert!(read(&path).is_err());
+        write(&path, &CodeGraph::new().snapshot()).unwrap();
+        assert_eq!(summary(&path).unwrap().nodes, 0);
         let _ = std::fs::remove_file(path);
     }
 

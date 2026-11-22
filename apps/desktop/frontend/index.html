@@ -1551,6 +1551,90 @@
         margin-top: 14px;
       }
 
+      /* ---- responsive: narrow windows and the VS Code panel ----------------
+         Medium widths wrap the toolbar instead of pushing buttons off-screen.
+         Phone-like widths stack everything in one scrolling column: the
+         canvas first, then the Explorer (fixed height, scrolls inside), then
+         the node card and, outside VS Code, the side cards. */
+      @media (max-width: 1100px) {
+        .toolbar {
+          flex-wrap: wrap;
+          row-gap: 8px;
+        }
+
+        .toolbar .path-row {
+          flex: 1 1 260px;
+        }
+
+        .toolbar .search {
+          flex: 1 1 120px;
+          width: auto;
+          min-width: 100px;
+        }
+      }
+
+      @media (max-width: 760px) {
+        .toolbar {
+          gap: 6px;
+          padding: 8px 10px;
+        }
+
+        .brand {
+          display: none;
+        }
+
+        .toolbar .path-row {
+          flex: 1 1 100%;
+        }
+
+        .body {
+          flex-direction: column;
+          overflow-y: auto;
+        }
+
+        .splitter {
+          display: none;
+        }
+
+        .stage {
+          order: -1;
+          flex: 0 0 46vh;
+          min-height: 240px;
+          border-bottom: 1px solid var(--border);
+        }
+
+        .explorer,
+        .left-col,
+        .side {
+          width: auto;
+          flex: 0 0 auto;
+          border-left: none;
+          border-right: none;
+        }
+
+        .explorer,
+        .left-col .explorer {
+          flex: 0 0 auto;
+          height: 60vh;
+        }
+
+        .node-dock {
+          max-height: none;
+          overflow: visible;
+        }
+
+        .side {
+          overflow: visible;
+          border-top: 1px solid var(--border);
+        }
+
+        /* Its clicks map 1:1 onto a 200x136 bitmap, so it cannot just be
+           scaled down; on a canvas this small, Fit does its job. */
+        canvas.minimap {
+          display: none;
+        }
+      }
+
       @media (prefers-reduced-motion: reduce) {
         .load-node,
         .load-edge,

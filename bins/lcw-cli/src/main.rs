@@ -104,6 +104,10 @@ enum Command {
     /// The Cargo workspace's crates: size, dependency graph, cross-crate
     /// calls, rebuild blast radius, critical path, crates nothing ships.
     Crates(CratesArgs),
+    /// A module's public API: its own public functions and types plus what
+    /// it re-exports with `pub use`. Where to start in a facade crate whose
+    /// `lib.rs` has no functions. Without a module, lists the modules.
+    Api(ApiArgs),
     /// Ranked improvement findings (P0/P1/P2) with file:line and evidence:
     /// async code blocking on I/O, N+1 loops, I/O hot paths, god types,
     /// oversized files, crate rebuild blast radius, unshipped crates,
@@ -601,6 +605,24 @@ struct AdviseArgs {
     json: bool,
 }
 
+#[derive(Debug, Args)]
+struct ApiArgs {
+    /// Module path (`garust_core`, `garust_core::pga`, `crate` for a package
+    /// at the repository root); a crate name's `-` may be written as is.
+    module: Option<String>,
+
+    #[command(flatten)]
+    repo: RepoArgs,
+
+    /// Max names to print.
+    #[arg(long, default_value_t = 60)]
+    limit: usize,
+
+    /// Emit JSON.
+    #[arg(long)]
+    json: bool,
+}
+
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum DimensionArg {
     Perf,
@@ -721,6 +743,7 @@ fn run(cli: Cli) -> Result<()> {
         Command::Outline(args) => run_outline(args, log, out),
         Command::Entries(args) => run_entries(args, log, out),
         Command::Crates(args) => run_crates(args, log, out),
+        Command::Api(args) => run_api(args, log, out),
         Command::Advise(args) => run_advise(args, log, out),
         Command::Calls(args) => run_calls(args, log, out),
         Command::Callers(args) => run_callers(args, log, out),
@@ -1540,6 +1563,51 @@ fn run_advise(mut args: AdviseArgs, log_override: Option<&str>, out: Out) -> Res
             lcw_agent::fit_text(out.budget, args.limit, |l| {
                 lcw_agent::advise::advise_text(&findings, l)
             })
+        );
+    }
+    Ok(())
+}
+
+fn run_api(args: ApiArgs, log_override: Option<&str>, out: Out) -> Result<()> {
+    let repo = load_repo(&args.repo, log_override)?;
+    let g = &repo.graph;
+    let modules = lcw_query::api_modules(g);
+    let Some(query) = args.module else {
+        if args.json {
+            out.print_json(&serde_json::json!({ "schema": 1, "modules": modules }))?;
+        } else {
+            println!("modules with a public API (lcw api <module>):");
+            for m in &modules {
+                println!("  {m}");
+            }
+        }
+        return Ok(());
+    };
+    let module = query.replace('-', "_");
+    let Some(api) = lcw_query::public_api(g, &module) else {
+        // Modules containing the query first, then the rest.
+        let (mut near, rest): (Vec<String>, Vec<String>) = modules
+            .into_iter()
+            .partition(|m| m.contains(module.as_str()));
+        near.extend(rest);
+        near.truncate(lcw_agent::MAX_CANDIDATES);
+        if args.json {
+            out.print_json(&aj::api_not_found(&query, &near))?;
+        } else {
+            println!(
+                "no module {query:?} in the graph; modules: {}",
+                near.join(", ")
+            );
+        }
+        return Err(Reported.into());
+    };
+    if args.json {
+        let v = lcw_agent::fit_json(out.budget, |l| aj::public_api(g, &api, args.limit.min(l)));
+        out.print_json(&v)?;
+    } else {
+        print!(
+            "{}",
+            lcw_agent::fit_text(out.budget, args.limit, |l| nav::format_api(g, &api, l))
         );
     }
     Ok(())

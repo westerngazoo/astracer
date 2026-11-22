@@ -26,6 +26,7 @@
 //! over the adjacency lists) and allocates only the result it hands back
 //! (Principle II).
 
+pub mod api;
 pub mod card;
 pub mod crates;
 pub mod entries;
@@ -40,6 +41,7 @@ pub mod resolve;
 pub mod roots;
 pub mod span;
 
+pub use api::{api_modules, public_api, ApiItem, ApiKind, PublicApi};
 pub use card::{
     call_sites, edge_kind_str, flags_of, kind_str, node_card, CallRef, CardMetrics, NodeCard,
 };

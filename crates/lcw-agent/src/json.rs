@@ -10,7 +10,7 @@
 use lcw_core::{display_path, CodeGraph, NodeId, NodeKind, SourceSpan};
 use lcw_query::{
     edge_kind_str, kind_str, CallRef, CallTreeNode, Direction, EntryFlow, EntryKind, EntryPoint,
-    FileSymbol, FlowPaths, Impact, Lookup, Outline, OutlineNode, SymbolSpan,
+    FileSymbol, FlowPaths, Impact, Lookup, Outline, OutlineNode, PublicApi, SymbolSpan,
 };
 use serde_json::{json, Map, Value};
 
@@ -564,6 +564,45 @@ pub fn lookup_error(graph: &CodeGraph, query: &str, lookup: &Lookup) -> Option<V
         "query": query,
         "candidates": ids.iter().map(|&id| symbol(graph, id)).collect::<Vec<_>>(),
     })))
+}
+
+/// `api`: a module's public surface (see [`lcw_query::public_api`]). Each
+/// item has its `kind`, where it lives (`path`), how many functions are
+/// behind it, `at` (the function, or a type's / module's first function) and
+/// `via` (the `pub use` line that exposes it).
+pub fn public_api(graph: &CodeGraph, api: &PublicApi, limit: usize) -> Value {
+    let items: Vec<Value> = api
+        .items
+        .iter()
+        .map(|i| {
+            let mut o = Map::new();
+            o.insert("name".into(), json!(i.name));
+            o.insert("kind".into(), json!(i.kind.as_str()));
+            o.insert("path".into(), json!(i.path));
+            o.insert("functions".into(), json!(i.functions));
+            if let Some(id) = i.node {
+                o.insert("at".into(), json!(at(graph, id)));
+            }
+            if let Some(via) = i.via.and_then(|s| site(graph, s)) {
+                o.insert("via".into(), json!(via));
+            }
+            Value::Object(o)
+        })
+        .collect();
+    let mut o = Map::new();
+    o.insert("module".into(), json!(api.module));
+    put_list(&mut o, "items", items, limit);
+    with_schema(Value::Object(o))
+}
+
+/// `api` for a module the graph does not know: `not_found` with the modules
+/// it does know (those containing the query first).
+pub fn api_not_found(query: &str, modules: &[String]) -> Value {
+    with_schema(json!({
+        "error": "not_found",
+        "query": query,
+        "modules": modules,
+    }))
 }
 
 /// A plain error object: `{"schema":1,"error":"…","message":"…"}`.

@@ -48,7 +48,8 @@ pub use card::{
 pub use crates::{crate_view, CrateRow, CrateUsage, CrateView};
 pub use entries::{classify_entry, entry_points, mains, primary_entry, EntryKind, EntryPoint};
 pub use file::{
-    file_symbols, focus_target, nearest_at, node_at, node_named, repo_relative, FileSymbol,
+    file_module, file_symbols, focus_target, nearest_at, node_at, node_named, repo_relative,
+    FileSymbol,
 };
 pub use filter::{exclude, Exclusions};
 pub use flow::{

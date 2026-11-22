@@ -18,9 +18,10 @@ use lcw_core::{
     CodeGraph, Diagnostic, EdgeKind, GroupBox, NodeId, NodeKind, SourceSnippet, Suggestion, Summary,
 };
 use lcw_query::{
-    branches, call_tree, connection, edge_kind_str, entry_points, focus_target, kind_str,
-    node_card, node_named, outline, primary_entry, reach_count, run_roots, CallRef, CallTreeNode,
-    CallTreeOptions, Connection, Direction, EntryKind, NodeCard, Outline, OutlineNode, RootKind,
+    branches, call_tree, connection, edge_kind_str, entry_points, file_module, focus_target,
+    kind_str, node_card, node_named, outline, primary_entry, public_api, reach_count, run_roots,
+    ApiKind, CallRef, CallTreeNode, CallTreeOptions, Connection, Direction, EntryKind, NodeCard,
+    Outline, OutlineNode, PublicApi, RootKind,
 };
 use lcw_render::interact;
 use lcw_render::web::WebViewer;
@@ -564,6 +565,11 @@ struct Nav {
     cursor: RwSignal<Option<u32>>,
     /// The Code tab's file changed since the analyze (VS Code live source).
     source_changed: RwSignal<bool>,
+    /// Which Explorer view is showing; focus switches it to the API view.
+    explorer_tab: RwSignal<ExplorerTab>,
+    /// The public API shown in the Explorer's API view (a function-less
+    /// crate root the editor focused), if any.
+    api: RwSignal<Option<ApiView>>,
 }
 
 impl Nav {
@@ -585,6 +591,8 @@ impl Nav {
             detail_tab: RwSignal::new(DetailTab::Details),
             cursor: RwSignal::new(None),
             source_changed: RwSignal::new(false),
+            explorer_tab: RwSignal::new(ExplorerTab::Run),
+            api: RwSignal::new(None),
         }
     }
 
@@ -604,6 +612,51 @@ impl Nav {
         self.detail_tab.set(DetailTab::Details);
         self.cursor.set(None);
         self.source_changed.set(false);
+        self.api.set(None);
+    }
+}
+
+/// A module's public API as the Explorer lists it (see [`public_api`]).
+#[derive(Clone, Debug, PartialEq)]
+struct ApiView {
+    module: String,
+    rows: Vec<ApiRow>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct ApiRow {
+    name: String,
+    kind: ApiKind,
+    path: String,
+    functions: usize,
+    /// The function to select: the item itself, or a type's / module's first.
+    node: Option<usize>,
+    /// `file:line` of the `pub use` that exposes it.
+    via: Option<String>,
+}
+
+impl ApiView {
+    fn new(graph: &CodeGraph, api: PublicApi) -> Self {
+        let rows = api
+            .items
+            .into_iter()
+            .map(|i| ApiRow {
+                via: i.via.and_then(|s| {
+                    graph
+                        .file_path(s.file())
+                        .map(|p| format!("{}:{}", lcw_core::display_path(p), s.start_line))
+                }),
+                name: i.name,
+                kind: i.kind,
+                path: i.path,
+                functions: i.functions,
+                node: i.node.map(|n| n.0 as usize),
+            })
+            .collect();
+        ApiView {
+            module: api.module,
+            rows,
+        }
     }
 }
 
@@ -1596,19 +1649,39 @@ fn apply_focus(
     status: RwSignal<String>,
     req: &FocusRequest,
 ) {
-    let target = {
+    let (target, api) = {
         let s = state.borrow();
         let Some(graph) = s.graph.as_ref() else {
             return;
         };
         let root = nav.repo_root.get_untracked();
         // By name first: after edits the editor's lines no longer match the graph's.
-        req.symbol
+        let target = req
+            .symbol
             .as_ref()
             .and_then(|s| node_named(graph, &root, &req.file, &s.name, &s.containers, s.line))
-            .or_else(|| focus_target(graph, &root, &req.file, req.line))
+            .or_else(|| focus_target(graph, &root, &req.file, req.line));
+        // A file with no functions but `pub use` items (a facade's lib.rs):
+        // its public API is where to start (ADR 0001 step 3c).
+        let api = match target {
+            Some(_) => None,
+            None => file_module(graph, &root, &req.file)
+                .and_then(|m| public_api(graph, &m))
+                .map(|a| ApiView::new(graph, a)),
+        };
+        (target, api)
     };
     let short = req.file.rsplit(['/', '\\']).next().unwrap_or(&req.file);
+    if let Some(api) = api {
+        status.set(format!(
+            "{short} has no functions: listing what {} exposes ({} names) under API.",
+            api.module,
+            api.rows.len()
+        ));
+        nav.api.set(Some(api));
+        nav.explorer_tab.set(ExplorerTab::Api);
+        return;
+    }
     let Some(id) = target else {
         status.set(format!(
             "No function from {short} in this graph (another language, or not analyzed yet)."
@@ -1879,6 +1952,66 @@ fn entries_view(entries: &[EntryRow], nav: Nav, go: &Rc<dyn Fn(usize, bool)>) ->
     groups.into_any()
 }
 
+/// The API view: one row per exposed name with its kind and function count;
+/// a row with a function selects it.
+fn api_list_view(api: Option<&ApiView>, nav: Nav, go: &Rc<dyn Fn(usize, bool)>) -> AnyView {
+    let Some(api) = api else {
+        return view! {
+            <p class="hint">
+                "Focus a crate's lib.rs (Open Graph Here or Reveal in Graph) to list what it exposes: "
+                "its pub use re-exports and public items."
+            </p>
+        }
+        .into_any();
+    };
+    let rows: Vec<AnyView> = api
+        .rows
+        .iter()
+        .map(|r| {
+            let kind = r.kind.as_str();
+            let count = (r.kind != ApiKind::Item).then(|| format!("{} fn", r.functions));
+            let title = match &r.via {
+                Some(v) => format!("{} · via {v}", r.path),
+                None => r.path.clone(),
+            };
+            let label = r.name.clone();
+            match r.node {
+                Some(idx) => {
+                    let go = go.clone();
+                    view! {
+                        <div
+                            class=move || format!("row fn{}", if nav.selected.get() == Some(idx) { " selected" } else { "" })
+                            title=title
+                            on:click=move |_| go(idx, true)
+                        >
+                            <span class="cc">{kind}</span>
+                            <span class="label">{label}</span>
+                            {count.map(|c| view! { <span class="cc">{c}</span> })}
+                        </div>
+                    }
+                    .into_any()
+                }
+                None => view! {
+                    <div class="row" title=title>
+                        <span class="cc">{kind}</span>
+                        <span class="label">{label}</span>
+                    </div>
+                }
+                .into_any(),
+            }
+        })
+        .collect();
+    let total = api.rows.len();
+    view! {
+        <div class="group">
+            <span>{format!("{} exposes", api.module)}</span>
+            <span class="count">{total}</span>
+        </div>
+        {rows}
+    }
+    .into_any()
+}
+
 /// One outline row: a collapsible scope or a clickable function.
 /// One run-tree row. Clicking it selects the function *and* opens it, since
 /// walking down what runs is the whole point of this tree; the twisty alone
@@ -2004,6 +2137,8 @@ enum ExplorerTab {
     Outline,
     /// Every entry point, including a library's uncalled public API.
     Entries,
+    /// What one module exposes: its re-exports and own public items.
+    Api,
 }
 
 #[component]
@@ -2015,7 +2150,7 @@ fn ExplorerPane(
     nav: Nav,
     actions: ActionsHandle,
 ) -> impl IntoView {
-    let tab = RwSignal::new(ExplorerTab::Run);
+    let tab = nav.explorer_tab;
     let tab_button = move |t: ExplorerTab, label: &'static str, title: &'static str| {
         view! {
             <button
@@ -2101,6 +2236,13 @@ fn ExplorerPane(
                 {tab_button(ExplorerTab::Run, "Run tree", "What runs: main, exported entry points and spawned threads, and what each calls")}
                 {tab_button(ExplorerTab::Outline, "Outline", "How the code is organised: crate, module, function")}
                 {tab_button(ExplorerTab::Entries, "Entries", "Every entry point, including a library's public API")}
+                {tab_button(ExplorerTab::Api, "API", "What a crate exposes: its pub use re-exports and public items. Focus a crate's lib.rs to fill it")}
+            </div>
+            <div class="card entries api" style:display=move || if tab.get() == ExplorerTab::Api { "block" } else { "none" }>
+                {move || {
+                    let go = actions.with_value(|a| a.go.clone());
+                    nav.api.with(|api| api_list_view(api.as_ref(), nav, &go))
+                }}
             </div>
             <div class="card run" style:display=move || if tab.get() == ExplorerTab::Run { "flex" } else { "none" }>
                 <div class="outline-head">

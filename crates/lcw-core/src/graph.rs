@@ -13,6 +13,7 @@ use petgraph::visit::EdgeRef;
 use petgraph::Direction::{Incoming, Outgoing};
 use serde::{Deserialize, Serialize};
 
+use crate::fragment::ReExport;
 use crate::ids::{FileId, NodeId};
 
 /// What kind of symbol a node represents.
@@ -264,6 +265,9 @@ pub struct CodeGraph {
     file_index: HashMap<PathBuf, FileId>,
     qualified_index: HashMap<String, NodeId>,
     edge_index: HashMap<(u32, u32, u8), petgraph::graph::EdgeIndex>,
+    /// `pub use` items, a side table beside the call graph: they are not
+    /// callable, so they are not nodes (ADR 0001).
+    exports: Vec<ReExport>,
 }
 
 #[inline]
@@ -294,7 +298,18 @@ impl CodeGraph {
             file_index: HashMap::new(),
             qualified_index: HashMap::with_capacity(nodes),
             edge_index: HashMap::with_capacity(edges),
+            exports: Vec::new(),
         }
+    }
+
+    /// Record a `pub use` item. `export.span.file` must be an interned file id.
+    pub fn add_export(&mut self, export: ReExport) {
+        self.exports.push(export);
+    }
+
+    /// Every recorded `pub use` item, in insertion order.
+    pub fn exports(&self) -> &[ReExport] {
+        &self.exports
     }
 
     /// Approximate resident size of the graph in bytes: the node/edge structs
@@ -540,6 +555,7 @@ impl CodeGraph {
                 .edges()
                 .map(|(from, to, e)| EdgeExport::new(from, to, e))
                 .collect(),
+            exports: self.exports.clone(),
         }
     }
 
@@ -551,6 +567,7 @@ impl CodeGraph {
     /// are rebuilt to match.
     pub fn from_snapshot(snapshot: GraphSnapshot) -> Self {
         let mut g = CodeGraph::with_capacity(snapshot.nodes.len(), snapshot.edges.len());
+        g.exports = snapshot.exports;
         g.files.reserve(snapshot.files.len());
         g.file_index.reserve(snapshot.files.len());
         for (i, path) in snapshot.files.into_iter().enumerate() {
@@ -606,6 +623,9 @@ pub struct GraphSnapshot {
     pub files: Vec<PathBuf>,
     pub nodes: Vec<Node>,
     pub edges: Vec<EdgeExport>,
+    /// Absent in snapshots written before re-exports were recorded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exports: Vec<ReExport>,
 }
 
 /// An edge flattened with explicit endpoints (edges alone don't store them).

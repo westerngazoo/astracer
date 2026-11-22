@@ -15,6 +15,7 @@
 
 mod alias;
 mod infer;
+mod reexport;
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -29,6 +30,7 @@ use tree_sitter::{Node as TsNode, Parser};
 
 use alias::{collect_aliases, AliasTable};
 use infer::{FileTypes, LocalTypes};
+use reexport::collect_exports;
 
 /// Parse a batch of Rust files into a single call graph.
 ///
@@ -110,12 +112,15 @@ fn extract_with_parser(parser: &mut Parser, sf: &SourceFile) -> Result<FileFragm
 
     let mut aliases = Vec::new();
     collect_aliases(tree.root_node(), &sf.text, &module_base, &mut aliases);
+    let mut exports = Vec::new();
+    collect_exports(tree.root_node(), &sf.text, &module_base, &mut exports);
 
     Ok(FileFragment {
         path: sf.path.clone(),
         defs,
         calls,
         aliases,
+        exports,
     })
 }
 
@@ -151,6 +156,11 @@ pub fn resolve_fragments_with(fragments: &[FileFragment], ctx: &ResolveContext) 
         map.set_file(file, home);
         for alias in &frag.aliases {
             aliases.add(alias, home.0);
+        }
+        for export in &frag.exports {
+            let mut export = export.clone();
+            export.span = with_file(export.span, file);
+            graph.add_export(export);
         }
         for def in &frag.defs {
             let mut node = def.clone();

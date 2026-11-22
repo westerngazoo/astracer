@@ -392,6 +392,106 @@ mod tests {
         assert_eq!(callee_names(&g, "crate::c::f"), vec!["Pt::new"]);
     }
 
+    // --- re-exports (ADR 0001 step 3a) ----------------------------------------
+
+    /// `(module, exposed name, absolute target, line)` of every re-export in
+    /// one file, in source order.
+    fn exports_of(path: &str, src: &str) -> Vec<(String, String, String, u32)> {
+        RustTreeSitterAdapter::new()
+            .extract_fragment(&SourceFile::new(path, src))
+            .unwrap()
+            .exports
+            .into_iter()
+            .map(|e| (e.module, e.name, e.target, e.span.start_line))
+            .collect()
+    }
+
+    fn row(m: &str, n: &str, t: &str, line: u32) -> (String, String, String, u32) {
+        (m.into(), n.into(), t.into(), line)
+    }
+
+    #[test]
+    fn pub_use_lists_renames_and_globs_are_recorded() {
+        let got = exports_of(
+            "crates/garust/src/lib.rs",
+            "//! docs\n\
+             pub use garust_core::{Multivector, Scalar as S, pga::{self, Pga3}};\n\
+             pub use garust_physics as physics;\n\
+             pub use garust_anim::*;\n\
+             pub use ::std::fmt;\n\
+             pub use garust_core::define_algebra;\n",
+        );
+        assert_eq!(
+            got,
+            vec![
+                row("garust", "Multivector", "garust_core::Multivector", 2),
+                row("garust", "S", "garust_core::Scalar", 2),
+                row("garust", "pga", "garust_core::pga", 2),
+                row("garust", "Pga3", "garust_core::pga::Pga3", 2),
+                row("garust", "physics", "garust_physics", 3),
+                row("garust", "*", "garust_anim", 4),
+                row("garust", "fmt", "std::fmt", 5),
+                row("garust", "define_algebra", "garust_core::define_algebra", 6),
+            ]
+        );
+    }
+
+    #[test]
+    fn relative_targets_are_made_absolute_against_their_module() {
+        let got = exports_of(
+            "crates/geo/src/lib.rs",
+            "pub use crate::motor::Motor;\n\
+             pub use self::chain::*;\n\
+             pub mod inner {\n\
+                 pub use super::top as alias;\n\
+                 pub use super::super_gone::X;\n\
+             }\n",
+        );
+        assert_eq!(
+            got,
+            vec![
+                row("geo", "Motor", "geo::motor::Motor", 1),
+                row("geo", "*", "geo::chain", 2),
+                row("geo::inner", "alias", "geo::top", 4),
+                row("geo::inner", "X", "geo::super_gone::X", 5),
+            ]
+        );
+    }
+
+    #[test]
+    fn only_fully_public_uses_are_re_exports() {
+        // Private and restricted uses are imports, not part of the public API;
+        // `super` above the crate root names nothing and is dropped.
+        let got = exports_of(
+            "crates/geo/src/lib.rs",
+            "use garust_core::Private;\n\
+             pub(crate) use garust_core::CrateOnly;\n\
+             pub(super) use garust_core::SuperOnly;\n\
+             pub(in crate::a) use garust_core::InPath;\n\
+             pub use super::AboveRoot;\n\
+             fn f() { pub use garust_core::InsideFn; }\n\
+             impl X { }\n",
+        );
+        assert!(got.is_empty(), "{got:?}");
+    }
+
+    #[test]
+    fn resolved_graphs_carry_re_exports_with_real_file_ids() {
+        let g = RustTreeSitterAdapter::new()
+            .parse(&[
+                SourceFile::new("crates/core/src/lib.rs", "pub fn one() {}"),
+                SourceFile::new("crates/facade/src/lib.rs", "pub use core_x::one;"),
+            ])
+            .unwrap();
+        let exports = g.exports();
+        assert_eq!(exports.len(), 1);
+        assert_eq!(exports[0].target, "core_x::one");
+        let file = g.file_path(lcw_core::FileId(exports[0].span.file)).unwrap();
+        assert!(file.ends_with("crates/facade/src/lib.rs"), "{file:?}");
+        let back = CodeGraph::from_snapshot(g.snapshot());
+        assert_eq!(back.exports(), exports);
+    }
+
     #[test]
     fn ambiguous_short_names_prefer_the_callers_crate() {
         // Two crates define `helper`; a call from crate `a` (a different

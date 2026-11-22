@@ -110,3 +110,19 @@ the fragments (`FileFragment::aliases`) and not on `CodeGraph`. It bumps
 `public_api` needs re-exports after resolution. garust after step 2:
 resolved call sites 1881 -> 2551, externals 252 -> 185, and no previously
 resolved edge lost.
+
+## Amendment (2026-11-22, step 3)
+
+Step 3 is split into three changes: **3a** records `pub use` items in
+fragments and in a `CodeGraph` side table persisted by the store
+(`STORE_VERSION` 4 -> 5, `CACHE_VERSION` 7 -> 8); **3b** adds the
+`public_api` query with `lcw api` and the MCP `api` tool; **3c** makes the
+frontend focus a function-less crate root on its public API.
+
+Two scope changes from the decision above. Only fully `pub` uses are
+recorded: `pub(crate)` re-exports are not public API, and nothing needs them
+yet. Rewriting call paths through re-exports during resolution is
+**deferred**: garust has 0 calls written through a re-exported path (its
+callers `use garust::X;` and call `X::f`), so it would add a resolution rule
+with no measured case. It comes back with a repo that shows the need, and a
+measurement.

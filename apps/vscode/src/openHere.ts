@@ -1,4 +1,3 @@
-import * as fs from "fs";
 import * as vscode from "vscode";
 
 import { Lcw } from "./lcw";
@@ -11,39 +10,14 @@ import {
   languagesArgs,
   pickLanguage,
 } from "./protocol";
-import { findProjectRoot, RootFs } from "./roots";
+import { isDirectory, projectRootFor } from "./projectRoot";
 
 /** Where a command was invoked from: decides what gets focused once loaded. */
 export type Origin = "editor" | "explorer" | "palette";
 
-const nodeFs: RootFs = {
-  exists: (p) => fs.existsSync(p),
-  read: (p) => {
-    try {
-      return fs.readFileSync(p, "utf8");
-    } catch {
-      return undefined;
-    }
-  },
-};
-
 const LOAD = "Load";
 const CHOOSE = "Choose another folder…";
 const LOAD_ALWAYS = "Load (don't ask again)";
-
-function isDirectory(p: string): boolean {
-  try {
-    return fs.statSync(p).isDirectory();
-  } catch {
-    return false;
-  }
-}
-
-/** The project root `lcw` should analyze for a file or folder. */
-export function projectRootFor(target: string, isDir = isDirectory(target)): string {
-  const workspace = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(target))?.uri.fsPath;
-  return findProjectRoot({ target, isDir, workspace }, nodeFs);
-}
 
 /**
  * The language to analyze `root` in: the only one present, the clicked

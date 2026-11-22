@@ -152,25 +152,25 @@ npm run media
 npm run package
 ```
 
-Install the result (`apps/vscode/livewalk-0.4.0.vsix`) into Cursor or VS Code:
+Install the result (`apps/vscode/livewalk-0.5.0.vsix`) into Cursor or VS Code:
 
 ```sh
-cursor --install-extension apps/vscode/livewalk-0.4.0.vsix
+cursor --install-extension apps/vscode/livewalk-0.5.0.vsix
 ```
 
 ```sh
-code --install-extension apps/vscode/livewalk-0.4.0.vsix
+code --install-extension apps/vscode/livewalk-0.5.0.vsix
 ```
 
 If the `cursor` or `code` command is not on your PATH, the binaries are inside
 the app bundles:
 
 ```sh
-/Applications/Cursor.app/Contents/Resources/app/bin/cursor --install-extension apps/vscode/livewalk-0.4.0.vsix
+/Applications/Cursor.app/Contents/Resources/app/bin/cursor --install-extension apps/vscode/livewalk-0.5.0.vsix
 ```
 
 ```sh
-"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code" --install-extension apps/vscode/livewalk-0.4.0.vsix
+"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code" --install-extension apps/vscode/livewalk-0.5.0.vsix
 ```
 
 Then reload the window (*Developer: Reload Window*).
@@ -185,7 +185,7 @@ Then make `lcw` reachable: put `target/release` on your PATH, or set
 | **Livewalk: Open Graph** | Palette: *Open Graph Here* for the active editor's file (else the first workspace folder). The `↗` button in the node card opens that function in the editor. |
 | **Livewalk: Open Graph Here** | Right-click a file, folder, editor or tab: resolve its project, confirm, load and show the code you were looking at (see above). |
 | **Livewalk: Reveal in Graph** | Select the function under the cursor in the graph panel (opens it if needed). Also in the editor context menu. |
-| **Livewalk: Show Flow to Here** | Shortest call path from an entry point to the function under the cursor (`lcw flow`), as a quick pick; picking a hop jumps to it. Also in the editor context menu for Rust. |
+| **Livewalk: Show Flow to Here** | Shortest call path from an entry point to the function under the cursor (`lcw flow`), as a quick pick; picking a hop jumps to it. Also in the editor context menu for every supported source file. |
 | **Livewalk: Show Callers of Function at Cursor** | Direct callers with every call site (`lcw callers`); picking one jumps to the call. |
 | **Livewalk: Toggle Caller CodeLens** | Turns `livewalk.codeLens` on or off. |
 | **Livewalk: Run Advice** | `lcw advise` findings for the active file's project in the Problems view (see *Advice*). |
@@ -197,6 +197,18 @@ With CodeLens on, every function gets `N callers · impact` above it (one
 *callers* opens the callers quick pick; *impact* lists the transitive callers
 and entry points within `livewalk.impactDepth` hops (`lcw impact`).
 
+## Languages
+
+CodeLens, *Callers*, *Impact* and *Flow to Here* work in Rust (`.rs`),
+TypeScript (`.ts`, `.tsx`, `.mts`, `.cts`), Python (`.py`, `.pyi`), Go (`.go`)
+and C++ (`.cpp`, `.cc`, `.cxx`, `.h`, `.hpp`, ...). Each query runs on the
+file's project root (resolved as in *Open Graph Here*) with `--language` from
+the file's extension, so a Python file is never analyzed as Rust. Other files
+(`.js`, `.c`, ...) get no lens and no queries. The extension activates in
+workspaces with `Cargo.toml`, `go.mod`, `pyproject.toml`, `tsconfig.json`,
+`CMakeLists.txt`, `compile_commands.json` or `livewalk.toml`, or when one of
+those languages is opened.
+
 ## Settings
 
 | Setting | Default | Meaning |
@@ -206,7 +218,7 @@ and entry points within `livewalk.impactDepth` hops (`lcw impact`).
 | `livewalk.syncEditor` | `true` | Two-way sync between the editor and the open panel (see *Editor sync*). |
 | `livewalk.followCursor` | `false` | Deprecated: one-way cursor following, kept for when `syncEditor` is off. |
 | `livewalk.codeLens` | `false` | Show `N callers · impact` above functions. |
-| `livewalk.codeLensLanguages` | `["rust"]` | Language ids that get the CodeLens. |
+| `livewalk.codeLensLanguages` | all five | VS Code language ids that get the CodeLens (`rust`, `typescript`, `typescriptreact`, `python`, `go`, `cpp`, `c`). |
 | `livewalk.impactDepth` | `3` | Caller hops for the impact lens. |
 | `livewalk.advise.onSave` | `false` | Re-run advice for a project when one of its files is saved (once advice ran for it). |
 | `livewalk.advise.excludeTests` | `true` | Leave test and example code out of advice (`--exclude-tests`). |
@@ -278,5 +290,6 @@ curl http://127.0.0.1:8790/cancel-next
   re-parses.
 * Cancel is in the editor's progress notification only; the overlay has no
   cancel button of its own, and the desktop app cannot cancel an analyze.
-* Fast mode is Rust-first; other languages work in the panel (language chips),
-  but the CodeLens defaults to Rust only.
+* Fast mode is Rust-first: the other languages' graphs are coarser. In C++
+  the live re-location has no text fallback, so after edits it relies on
+  clangd's document symbols, else the analyzed line.

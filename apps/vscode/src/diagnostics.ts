@@ -11,7 +11,8 @@ import {
 } from "./advice";
 import { Lcw, LcwError } from "./lcw";
 import { openLocation, resolveFile } from "./nav";
-import { chooseLanguage, projectRootFor } from "./openHere";
+import { chooseLanguage } from "./openHere";
+import { projectRootFor } from "./projectRoot";
 import { CANCELLED } from "./protocol";
 
 /** Enough for every finding of a large workspace; `lcw` reports the rest as `findings_more`. */

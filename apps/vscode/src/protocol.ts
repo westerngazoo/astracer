@@ -426,3 +426,40 @@ export function symbolAt(symbols: FileSymbol[], line: number): FileSymbol | unde
 export function callersTitle(fanIn: number): string {
   return fanIn === 1 ? "1 caller" : `${fanIn} callers`;
 }
+
+/** Where a navigation query runs: the project root and its fast-mode language. */
+export interface QueryTarget {
+  root: string;
+  /** `lcw --language`; without it `lcw` falls back to `livewalk.toml`, else Rust. */
+  language?: string;
+}
+
+/**
+ * Arguments for a navigation query (`symbols`, `callers`, `impact`, `flow`):
+ * always the project root and, when known, the language, so a Python or Go
+ * file is never analyzed as Rust. `positional` follows `--` (a file or symbol).
+ */
+export function queryArgs(command: string, t: QueryTarget, positional: string, extra: string[] = []): string[] {
+  if (!t.root || !positional) {
+    throw new Error(`lcw ${command}: root and ${command === "symbols" ? "file" : "symbol"} are required`);
+  }
+  const args = [command, "--json", "--path", t.root];
+  if (t.language) {
+    args.push("--language", t.language);
+  }
+  args.push(...extra, "--", positional);
+  return args;
+}
+
+/**
+ * VS Code language ids of the files each fast-mode language parses
+ * (`.h` opens as `c`, `.tsx` as `typescriptreact`). Kept in step with
+ * `livewalk.codeLensLanguages`' default by a test.
+ */
+export const VSCODE_LANGUAGE_IDS: Readonly<Record<string, readonly string[]>> = {
+  rust: ["rust"],
+  typescript: ["typescript", "typescriptreact"],
+  python: ["python"],
+  go: ["go"],
+  cpp: ["cpp", "c"],
+};

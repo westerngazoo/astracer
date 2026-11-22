@@ -2,13 +2,28 @@ import * as path from "path";
 import * as vscode from "vscode";
 
 import { candidatesFrom, Lcw } from "./lcw";
-import { callersTitle, FileSymbol, parseLocation, symbolAt } from "./protocol";
+import { projectRootFor } from "./projectRoot";
+import {
+  callersTitle,
+  FileSymbol,
+  languageForFile,
+  parseLocation,
+  QueryTarget,
+  queryArgs,
+  symbolAt,
+} from "./protocol";
 
-/** The repository `lcw` analyzes for `uri`: its workspace folder (else the first one). */
-export function repoRootFor(uri?: vscode.Uri): string | undefined {
-  const folder =
-    (uri && vscode.workspace.getWorkspaceFolder(uri)) || vscode.workspace.workspaceFolders?.[0];
-  return folder?.uri.fsPath;
+/**
+ * Where to query for a source file: its project root (as *Open Graph Here*
+ * resolves it) and its language by extension. `undefined` for files `lcw`
+ * does not parse, so they never get analyzed as Rust.
+ */
+export function queryTargetFor(uri: vscode.Uri): QueryTarget | undefined {
+  if (uri.scheme !== "file") {
+    return undefined;
+  }
+  const language = languageForFile(uri.fsPath);
+  return language ? { root: projectRootFor(uri.fsPath, false), language } : undefined;
 }
 
 /** Absolute path for a graph file (absolute, or relative to `root`). */
@@ -66,9 +81,9 @@ interface SymbolsJson {
 }
 
 /**
- * Per-file `lcw symbols` results. Keyed by path only and cleared on save: the
- * graph describes the file on disk, so unsaved edits must not trigger a query
- * per keystroke.
+ * Per-file `lcw symbols` results. Keyed by path (the root and language follow
+ * from it) and cleared on save: the graph describes the file on disk, so
+ * unsaved edits must not trigger a query per keystroke.
  */
 export class SymbolCache {
   private readonly entries = new Map<string, Promise<FileSymbol[]>>();
@@ -76,8 +91,8 @@ export class SymbolCache {
   constructor(private readonly lcw: Lcw) {}
 
   get(doc: vscode.TextDocument): Promise<FileSymbol[]> {
-    const root = repoRootFor(doc.uri);
-    if (!root || doc.uri.scheme !== "file") {
+    const target = queryTargetFor(doc.uri);
+    if (!target) {
       return Promise.resolve([]);
     }
     const key = doc.uri.fsPath;
@@ -86,7 +101,7 @@ export class SymbolCache {
       return hit;
     }
     const value = this.lcw
-      .json<SymbolsJson>(["symbols", "--json", "--path", root, "--", doc.uri.fsPath], { cwd: root })
+      .json<SymbolsJson>(queryArgs("symbols", target, doc.uri.fsPath), { cwd: target.root })
       .then((v) => v.symbols ?? []);
     value.catch(() => this.entries.delete(key));
     this.entries.set(key, value);
@@ -101,11 +116,13 @@ export class SymbolCache {
 /** The function under the cursor, via `lcw symbols`. */
 export async function symbolAtCursor(
   cache: SymbolCache,
-): Promise<{ symbol: FileSymbol; root: string } | undefined> {
+): Promise<{ symbol: FileSymbol; target: QueryTarget } | undefined> {
   const editor = vscode.window.activeTextEditor;
-  const root = editor && repoRootFor(editor.document.uri);
-  if (!editor || !root) {
-    void vscode.window.showWarningMessage("Livewalk: open a source file in a workspace folder first");
+  const target = editor && queryTargetFor(editor.document.uri);
+  if (!editor || !target) {
+    void vscode.window.showWarningMessage(
+      "Livewalk: open a Rust, TypeScript, Python, Go or C++ source file first",
+    );
     return undefined;
   }
   const symbols = await cache.get(editor.document);
@@ -116,7 +133,7 @@ export async function symbolAtCursor(
     );
     return undefined;
   }
-  return { symbol, root };
+  return { symbol, target };
 }
 
 interface TreeNode {
@@ -158,12 +175,10 @@ function reportLookup(e: unknown, symbol: string): boolean {
 }
 
 /** Quick pick of direct callers (`lcw callers --json`); picking one jumps to its call site. */
-export async function showCallers(lcw: Lcw, root: string, symbol: string): Promise<void> {
+export async function showCallers(lcw: Lcw, target: QueryTarget, symbol: string): Promise<void> {
+  const root = target.root;
   try {
-    const v = await lcw.json<{ tree: TreeNode }>(
-      ["callers", "--json", "--path", root, "--", symbol],
-      { cwd: root },
-    );
+    const v = await lcw.json<{ tree: TreeNode }>(queryArgs("callers", target, symbol), { cwd: root });
     const items: LocItem[] = [];
     for (const c of v.tree.children ?? []) {
       const sites = c.sites?.length ? c.sites.map((s) => `${s.file}:${s.line}`) : [c.site ?? c.at];
@@ -194,11 +209,12 @@ interface ImpactJson {
 }
 
 /** Blast radius (`lcw impact --json`) as a quick pick of transitive callers. */
-export async function showImpact(lcw: Lcw, root: string, symbol: string): Promise<void> {
+export async function showImpact(lcw: Lcw, target: QueryTarget, symbol: string): Promise<void> {
+  const root = target.root;
   const depth = vscode.workspace.getConfiguration("livewalk").get<number>("impactDepth") ?? 3;
   try {
     const v = await lcw.json<ImpactJson>(
-      ["impact", "--json", "--path", root, "--depth", String(depth), "--limit", "200", "--", symbol],
+      queryArgs("impact", target, symbol, ["--depth", String(depth), "--limit", "200"]),
       { cwd: root },
     );
     const entries: LocItem[] = (v.entry_points ?? []).map((e) => ({
@@ -252,12 +268,13 @@ interface FlowJson {
 export async function showFlow(
   lcw: Lcw,
   output: vscode.OutputChannel,
-  root: string,
+  target: QueryTarget,
   symbol: string,
 ): Promise<void> {
+  const root = target.root;
   let v: FlowJson;
   try {
-    v = await lcw.json<FlowJson>(["flow", "--json", "--path", root, "--", symbol], { cwd: root });
+    v = await lcw.json<FlowJson>(queryArgs("flow", target, symbol), { cwd: root });
   } catch (e) {
     if (!reportLookup(e, symbol)) {
       void vscode.window.showWarningMessage(`Livewalk flow: ${(e as Error).message}`);

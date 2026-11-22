@@ -2,7 +2,7 @@
   "name": "livewalk",
   "displayName": "Livewalk (Live Code Walk)",
   "description": "Call graph, Code and Flow views for your workspace, with jump-to-source, caller CodeLens and flow-to-here, powered by the lcw CLI.",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "publisher": "livewalk",
   "license": "MIT OR Apache-2.0",
   "repository": {
@@ -20,7 +20,18 @@
   "activationEvents": [
     "workspaceContains:Cargo.toml",
     "workspaceContains:livewalk.toml",
-    "onLanguage:rust"
+    "workspaceContains:go.mod",
+    "workspaceContains:pyproject.toml",
+    "workspaceContains:tsconfig.json",
+    "workspaceContains:CMakeLists.txt",
+    "workspaceContains:compile_commands.json",
+    "onLanguage:rust",
+    "onLanguage:python",
+    "onLanguage:go",
+    "onLanguage:typescript",
+    "onLanguage:typescriptreact",
+    "onLanguage:cpp",
+    "onLanguage:c"
   ],
   "contributes": {
     "commands": [
@@ -89,7 +100,7 @@
         },
         {
           "command": "livewalk.showFlowToHere",
-          "when": "editorLangId == rust",
+          "when": "resourceExtname =~ /^\\.(rs|py|pyi|go|ts|tsx|mts|cts|cpp|cc|cxx|c\\+\\+|h|hpp|hh|hxx)$/",
           "group": "navigation@90"
         }
       ],
@@ -161,7 +172,13 @@
             "type": "string"
           },
           "default": [
-            "rust"
+            "rust",
+            "typescript",
+            "typescriptreact",
+            "python",
+            "go",
+            "cpp",
+            "c"
           ],
           "description": "Language ids that get caller CodeLens."
         },

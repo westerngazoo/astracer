@@ -6,6 +6,7 @@ import { Lcw } from "./lcw";
 import { showCallers, showFlow, showImpact, SymbolCache, symbolAtCursor } from "./nav";
 import { openGraphHere, revealInGraph } from "./openHere";
 import { editorEcho, GraphPanel, syncEditorEnabled } from "./panel";
+import { QueryTarget } from "./protocol";
 
 /** Cursor-follow delay: one focus per pause, not per keystroke or arrow press. */
 const FOLLOW_DEBOUNCE_MS = 350;
@@ -31,20 +32,20 @@ export function activate(context: vscode.ExtensionContext): void {
   );
   register("livewalk.revealInGraph", () => guarded(revealInGraph(context, lcw)));
 
-  register("livewalk.showCallers", (root: string, symbol: string) => showCallers(lcw, root, symbol));
-  register("livewalk.showImpact", (root: string, symbol: string) => showImpact(lcw, root, symbol));
+  register("livewalk.showCallers", (target: QueryTarget, symbol: string) => showCallers(lcw, target, symbol));
+  register("livewalk.showImpact", (target: QueryTarget, symbol: string) => showImpact(lcw, target, symbol));
 
   register("livewalk.showCallersHere", async () => {
     const at = await symbolAtCursor(symbols).catch(reportError);
     if (at) {
-      await showCallers(lcw, at.root, at.symbol.qualified_name);
+      await showCallers(lcw, at.target, at.symbol.qualified_name);
     }
   });
 
   register("livewalk.showFlowToHere", async () => {
     const at = await symbolAtCursor(symbols).catch(reportError);
     if (at) {
-      await showFlow(lcw, output, at.root, at.symbol.qualified_name);
+      await showFlow(lcw, output, at.target, at.symbol.qualified_name);
     }
   });
 

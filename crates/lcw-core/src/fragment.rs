@@ -90,6 +90,21 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
+/// A `type Name = Target<...>;` item, recorded so resolution can see through
+/// it: `Cga3::basis()` with `type Cga3 = Multivector<..>` is a call to
+/// `Multivector::basis` (ADR 0001 step 2). Only aliases of a named type are
+/// kept; one of a tuple, reference or function pointer owns no methods.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TypeAlias {
+    /// Module the alias is declared in, e.g. `garust_core`.
+    pub module: String,
+    /// The alias's name, e.g. `Cga3`.
+    pub name: String,
+    /// The aliased type's path as written, generic arguments dropped, e.g.
+    /// `Multivector` or `crate::mv::Multivector`.
+    pub target: String,
+}
+
 /// One file's pre-resolution contribution to the graph: the definitions it
 /// declares and the call sites it contains.
 ///
@@ -104,6 +119,10 @@ pub struct FileFragment {
     pub defs: Vec<Node>,
     /// Unresolved call sites in the file, in source order.
     pub calls: Vec<RawCall>,
+    /// Type aliases declared in the file (languages that have them). Optional
+    /// in the serialized form, like [`RawCall::receiver`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<TypeAlias>,
 }
 
 impl FileFragment {
@@ -113,6 +132,7 @@ impl FileFragment {
             path: path.into(),
             defs: Vec::new(),
             calls: Vec::new(),
+            aliases: Vec::new(),
         }
     }
 }

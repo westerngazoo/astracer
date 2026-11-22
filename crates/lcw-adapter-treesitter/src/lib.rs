@@ -301,6 +301,97 @@ mod tests {
         assert_eq!(names.len(), 2, "{names:?}");
     }
 
+    // --- type aliases (ADR 0001 step 2) ---------------------------------------
+
+    const MULTIVECTOR: &str = r#"
+        pub struct Multivector<A, T>(A, T);
+        impl<A, T> Multivector<A, T> {
+            pub fn basis(i: usize) -> Self { todo!() }
+            pub fn norm(&self) -> f64 { 0.0 }
+        }
+    "#;
+
+    #[test]
+    fn alias_qualified_calls_and_receivers_bind_to_the_aliased_type() {
+        let g = parse(&format!(
+            r#"{MULTIVECTOR}
+            pub type Cga3 = Multivector<u8, f64>;
+            pub type Cga<T> = Multivector<u8, T>;
+            fn assoc() {{ let _a = Cga3::basis(1); let _b = Cga::<f32>::basis(2); }}
+            fn method(p: &Cga3) -> f64 {{ p.norm() }}
+            "#
+        ));
+        assert_eq!(
+            callee_names(&g, "crate::assoc"),
+            vec!["crate::Multivector::basis"]
+        );
+        assert_eq!(
+            callee_names(&g, "crate::method"),
+            vec!["crate::Multivector::norm"]
+        );
+    }
+
+    #[test]
+    fn alias_chains_resolve_and_cycles_stay_external() {
+        let g = parse(&format!(
+            r#"{MULTIVECTOR}
+            type Inner = Multivector<u8, f64>;
+            type Outer = Inner;
+            type Loop1 = Loop2;
+            type Loop2 = Loop1;
+            fn chain() {{ Outer::basis(1); }}
+            fn cycle() {{ Loop1::basis(1); }}
+            "#
+        ));
+        assert_eq!(
+            callee_names(&g, "crate::chain"),
+            vec!["crate::Multivector::basis"]
+        );
+        assert_eq!(callee_names(&g, "crate::cycle"), vec!["Loop1::basis"]);
+    }
+
+    #[test]
+    fn an_alias_to_a_foreign_type_stays_external() {
+        let g = parse(
+            r#"
+            struct Mine;
+            impl Mine { fn new() -> Self { Mine } }
+            type Map = std::collections::HashMap<u8, u8>;
+            fn f() { let _m = Map::new(); }
+            "#,
+        );
+        assert_eq!(callee_names(&g, "crate::f"), vec!["Map::new"]);
+    }
+
+    #[test]
+    fn a_real_type_named_like_an_alias_keeps_its_own_methods() {
+        let g = parse(&format!(
+            r#"{MULTIVECTOR}
+            mod other {{ pub type Thing = super::Multivector<u8, f64>; }}
+            struct Thing;
+            impl Thing {{ fn basis(i: usize) -> Self {{ Thing }} }}
+            fn f() {{ Thing::basis(1); }}
+            "#
+        ));
+        assert_eq!(callee_names(&g, "crate::f"), vec!["crate::Thing::basis"]);
+    }
+
+    #[test]
+    fn an_ambiguous_alias_name_binds_nothing() {
+        // Two modules alias `Pt` to different types; a caller in a third
+        // module cannot tell which one it means.
+        let g = parse(
+            r#"
+            pub struct X; impl X { pub fn new() -> Self { X } }
+            pub struct Y; impl Y { pub fn new() -> Self { Y } }
+            mod a { pub type Pt = super::X; }
+            mod b { pub type Pt = super::Y; }
+            mod c { pub fn f() { let _p = Pt::new(); } }
+            "#,
+        );
+        assert_eq!(callee_names(&g, "crate::c::f"), vec!["Pt::new"]);
+    }
+
     #[test]
     fn ambiguous_short_names_prefer_the_callers_crate() {
         // Two crates define `helper`; a call from crate `a` (a different
@@ -1046,6 +1137,34 @@ mod tests {
         }
         pub fn cli_only_helper() {}
     "#;
+
+    #[test]
+    fn an_alias_counts_only_from_a_crate_the_caller_depends_on() {
+        let call = "pub fn go() { let _v = Vga::basis(1); }";
+        // server depends on store: store's alias is seen.
+        let seen = parse_ws(&[
+            ("crates/store/src/lib.rs", MULTIVECTOR),
+            (
+                "crates/store/src/alias.rs",
+                "pub type Vga = crate::Multivector<u8, f64>;",
+            ),
+            ("crates/server/src/lib.rs", call),
+        ]);
+        assert_eq!(
+            internal_targets(&seen, named(&seen, "server::go")),
+            vec!["basis"]
+        );
+        // The same alias declared in cli, which server does not depend on, is not.
+        let unseen = parse_ws(&[
+            ("crates/store/src/lib.rs", MULTIVECTOR),
+            (
+                "crates/cli/src/lib.rs",
+                "pub type Vga = store::Multivector<u8, f64>;",
+            ),
+            ("crates/server/src/lib.rs", call),
+        ]);
+        assert!(internal_targets(&unseen, named(&unseen, "server::go")).is_empty());
+    }
 
     #[test]
     fn calls_never_bind_into_a_crate_the_caller_does_not_depend_on() {

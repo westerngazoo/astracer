@@ -13,6 +13,7 @@
 //! unique in the repo and not one every std type has (see
 //! [`is_ubiquitous_method`]). A wrong edge is worse than a missing one.
 
+mod alias;
 mod infer;
 
 use std::borrow::Cow;
@@ -26,6 +27,7 @@ use lcw_core::{
 };
 use tree_sitter::{Node as TsNode, Parser};
 
+use alias::{collect_aliases, AliasTable};
 use infer::{FileTypes, LocalTypes};
 
 /// Parse a batch of Rust files into a single call graph.
@@ -106,10 +108,14 @@ fn extract_with_parser(parser: &mut Parser, sf: &SourceFile) -> Result<FileFragm
     // rest, so their spawn edge and their own calls link like any other.
     defs.extend(spawned);
 
+    let mut aliases = Vec::new();
+    collect_aliases(tree.root_node(), &sf.text, &module_base, &mut aliases);
+
     Ok(FileFragment {
         path: sf.path.clone(),
         defs,
         calls,
+        aliases,
     })
 }
 
@@ -138,10 +144,14 @@ pub fn resolve_fragments_with(fragments: &[FileFragment], ctx: &ResolveContext) 
     // Every definition's module path keyed by its last segment: for methods,
     // the impl/trait type that owns them.
     let mut owners: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut aliases = AliasTable::default();
     for frag in fragments {
         let file = graph.intern_file(frag.path.clone());
         let home = file_home(crates, &frag.path);
         map.set_file(file, home);
+        for alias in &frag.aliases {
+            aliases.add(alias, home.0);
+        }
         for def in &frag.defs {
             let mut node = def.clone();
             node.span = with_file(node.span, file);
@@ -198,7 +208,7 @@ pub fn resolve_fragments_with(fragments: &[FileFragment], ctx: &ResolveContext) 
                 short: rc.short.clone(),
                 receiver: rc.receiver.clone(),
             };
-            let target = resolve_target(&mut graph, &by_short, &owners, &callee, &scope);
+            let target = resolve_target(&mut graph, &by_short, &owners, &aliases, &callee, &scope);
             let edge_kind = if graph.node(target).kind == NodeKind::External {
                 EdgeKind::Unresolved
             } else {
@@ -269,10 +279,15 @@ impl CrateMap {
 
     /// May code in `from` (test code when `dev`) name definition `target`?
     fn allows(&self, from: Option<CrateIdx>, dev: bool, target: NodeId) -> bool {
+        let to = self.node_crate.get(target.index()).copied().flatten();
+        self.allows_crate(from, dev, to)
+    }
+
+    /// May code in `from` (test code when `dev`) name an item of crate `to`?
+    fn allows_crate(&self, from: Option<CrateIdx>, dev: bool, to: Option<CrateIdx>) -> bool {
         let Some(vis) = &self.vis else {
             return true;
         };
-        let to = self.node_crate.get(target.index()).copied().flatten();
         vis.allows(from, to, dev)
     }
 }
@@ -1206,6 +1221,7 @@ fn resolve_target(
     graph: &mut CodeGraph,
     by_short: &HashMap<String, Vec<NodeId>>,
     owners: &HashMap<String, HashSet<String>>,
+    aliases: &AliasTable,
     call: &Callee,
     scope: &CallerScope,
 ) -> NodeId {
@@ -1229,11 +1245,36 @@ fn resolve_target(
         }
     }
     if call.kind == CallClass::Method {
-        if let Some(id) = resolve_method(graph, by_short, owners, call, scope) {
+        // A receiver typed by an alias (`p: &Cga3`) is its target's receiver.
+        let unaliased = call
+            .receiver
+            .as_deref()
+            .and_then(|ty| aliases.unalias(owners, &last_segment(ty), scope))
+            .map(|ty| Callee {
+                receiver: Some(ty),
+                ..call.clone()
+            });
+        if let Some(id) = resolve_method(
+            graph,
+            by_short,
+            owners,
+            unaliased.as_ref().unwrap_or(call),
+            scope,
+        ) {
             return id;
         }
     } else if let Some(cands) = by_short.get(&call.short) {
+        let aliased: String;
         let mut qualifiers = path_qualifiers(&plain);
+        // `Alias::f` is `Target::f` (ADR 0001 step 2). Only the type position,
+        // the qualifier right before the name, can be an alias.
+        if let Some(target) = qualifiers
+            .last()
+            .and_then(|q| aliases.unalias(owners, q, scope))
+        {
+            aliased = format!("{target}::{}", call.short);
+            qualifiers = path_qualifiers(&aliased);
+        }
         // `Self::f()` is `T::f()` for the impl's `T`.
         if let Some(ty) = &call.receiver {
             qualifiers.push(ty);
@@ -1517,6 +1558,11 @@ impl CallerScope<'_> {
     fn sees(&self, target: NodeId) -> bool {
         self.crates.allows(self.krate, self.dev, target)
     }
+
+    /// [`sees`](Self::sees) for an item that is not a node (a type alias).
+    fn sees_crate(&self, krate: Option<CrateIdx>) -> bool {
+        self.crates.allows_crate(self.krate, self.dev, krate)
+    }
 }
 
 /// Among several candidate definitions, prefer the one closest to the caller,
@@ -1595,6 +1641,7 @@ fn callkind_to_class(k: CallKind) -> CallClass {
     }
 }
 
+#[derive(Clone)]
 struct Callee {
     kind: CallClass,
     /// Full callee text as written (e.g. `Type::foo`, `foo`, `bar`).

@@ -37,7 +37,11 @@ use serde::{Deserialize, Serialize};
 /// (`Multivector::<A, T>::zero` binds as `Multivector::zero`, ADR 0001). The
 /// fragments are unchanged, but this version is part of the stored graph's
 /// extractor id, so a graph resolved by version 5 is rebuilt.
-pub(crate) const CACHE_VERSION: u32 = 6;
+///
+/// 7: fragments record type aliases (`FileFragment::aliases`) and resolution
+/// sees through them (ADR 0001 step 2); a version-6 fragment would load with
+/// no aliases and leave `Alias::f` calls external until the file changed.
+pub(crate) const CACHE_VERSION: u32 = 7;
 
 /// File name of the cache document inside the cache directory.
 const CACHE_FILE: &str = "fragments.json";

@@ -100,3 +100,13 @@ nodes, so node and edge counts and the existing queries keep their meaning.
 - Open questions: should non-Rust languages get the same treatment (Python
   `__init__.py` imports, TS `export * from`)? This ADR is out of scope for
   that; it would be a separate ADR.
+
+## Amendment (2026-11-22, step 2)
+
+Type aliases are needed only while resolving calls, so step 2 keeps them in
+the fragments (`FileFragment::aliases`) and not on `CodeGraph`. It bumps
+`CACHE_VERSION` (6 -> 7) but not `STORE_VERSION`. The side table on
+`CodeGraph`, and the `STORE_VERSION` bump with it, arrive in step 3, where
+`public_api` needs re-exports after resolution. garust after step 2:
+resolved call sites 1881 -> 2551, externals 252 -> 185, and no previously
+resolved edge lost.

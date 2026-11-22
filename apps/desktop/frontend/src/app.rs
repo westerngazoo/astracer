@@ -829,7 +829,8 @@ fn select_node(
     nav.tree.set(Some(tree));
     nav.chain.set(chain.clone());
     nav.flow.set(flow);
-    if !card.file.is_empty() {
+    // In the editor the source is the editor itself (compact layout).
+    if !card.file.is_empty() && !compact_layout() {
         nav.detail_tab.set(DetailTab::Code);
     }
     load_node_source(nav, idx, &card, false);
@@ -1563,15 +1564,39 @@ pub fn App() -> impl IntoView {
                 })
             }}
 
-            <div class="body">
-                <ExplorerPane
-                    explorer=explorer
-                    expanded=expanded
-                    run_open=run_open
-                    tree_query=tree_query
-                    nav=nav
-                    actions=actions
-                />
+            <div class=if compact_layout() { "body compact" } else { "body" }>
+                {if compact_layout() {
+                    // The editor is the code browser: the node card docks
+                    // under the Explorer and the side column goes away.
+                    view! {
+                        <div class="left-col">
+                            <ExplorerPane
+                                explorer=explorer
+                                expanded=expanded
+                                run_open=run_open
+                                tree_query=tree_query
+                                nav=nav
+                                actions=actions
+                            />
+                            <div class="node-dock">
+                                <DetailPane nav=nav actions=actions />
+                            </div>
+                        </div>
+                    }
+                    .into_any()
+                } else {
+                    view! {
+                        <ExplorerPane
+                            explorer=explorer
+                            expanded=expanded
+                            run_open=run_open
+                            tree_query=tree_query
+                            nav=nav
+                            actions=actions
+                        />
+                    }
+                    .into_any()
+                }}
                 <div class="splitter split-explorer" role="separator" aria-label="Resize explorer"></div>
                 <div class="stage">
                     <canvas node_ref=canvas_ref class="graph" width="1000" height="700"></canvas>
@@ -1610,19 +1635,21 @@ pub fn App() -> impl IntoView {
                     ></canvas>
                     <LoadOverlay load=load repo=path on_retry=on_retry />
                 </div>
-                <div class="splitter split-side" role="separator" aria-label="Resize detail panel"></div>
-                <aside class="side">
-                    <DetailPane nav=nav actions=actions />
-                    <Overview summary=summary vertical=vertical />
-                    <Suggestions suggestions=suggestions diagnostics=diagnostics state=state_handle actions=actions />
-                    <Diagnostics
-                        diagnostics=diagnostics
-                        lens_filter=diag_lens
-                        actions=actions
-                        state=state_handle
-                    />
-                    <Legend />
-                </aside>
+                {(!compact_layout()).then(|| view! {
+                    <div class="splitter split-side" role="separator" aria-label="Resize detail panel"></div>
+                    <aside class="side">
+                        <DetailPane nav=nav actions=actions />
+                        <Overview summary=summary vertical=vertical />
+                        <Suggestions suggestions=suggestions diagnostics=diagnostics state=state_handle actions=actions />
+                        <Diagnostics
+                            diagnostics=diagnostics
+                            lens_filter=diag_lens
+                            actions=actions
+                            state=state_handle
+                        />
+                        <Legend />
+                    </aside>
+                })}
             </div>
 
             <footer class="status">
@@ -1631,6 +1658,15 @@ pub fn App() -> impl IntoView {
             </footer>
         </div>
     }
+}
+
+/// Inside VS Code the editor already shows and follows the code, so the panel
+/// drops what duplicates it: two columns (Explorer with the node card docked
+/// under it, and the canvas), no side column (Overview, Suggestions and
+/// Diagnostics have the Problems view and `Run Advice`), and the Code tab
+/// becomes Explain, without the source lines.
+fn compact_layout() -> bool {
+    transport::host() == Host::VsCode
 }
 
 /// See `App`'s `pending_focus`.
@@ -2599,7 +2635,7 @@ fn DetailPane(nav: Nav, actions: ActionsHandle) -> impl IntoView {
                         <button
                             class=move || if tab.get() == DetailTab::Code { "tab active" } else { "tab" }
                             on:click=on_code
-                        >"Code"</button>
+                        >{if compact_layout() { "Explain" } else { "Code" }}</button>
                     </div>
 
                     <div class="detail-details" style:display=move || if tab.get() == DetailTab::Details { "block" } else { "none" }>
@@ -3368,7 +3404,7 @@ async fn present_scene(state: &Shared) -> Result<Option<HtmlCanvasElement>, Stri
 fn scroll_side_to_top() {
     if let Some(side) = web_sys::window()
         .and_then(|w| w.document())
-        .and_then(|d| d.query_selector(".side").ok().flatten())
+        .and_then(|d| d.query_selector(".side, .node-dock").ok().flatten())
     {
         side.set_scroll_top(0);
     }

@@ -388,6 +388,42 @@
         cursor: crosshair;
       }
 
+      /* ---- compact layout (inside VS Code, see compact_layout) ------------- */
+      .left-col {
+        width: var(--explorer-w);
+        flex-shrink: 0;
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+        background: var(--panel);
+        border-right: 1px solid var(--border);
+      }
+
+      .left-col .explorer {
+        width: auto;
+        flex: 1;
+        min-height: 0;
+        border-right: none;
+      }
+
+      .node-dock {
+        max-height: 55%;
+        overflow-y: auto;
+        padding: 12px;
+        border-top: 1px solid var(--border);
+      }
+
+      .node-dock:empty {
+        display: none;
+      }
+
+      /* The editor shows the code: keep Explain, drop the source lines. */
+      .compact .detail-code .code-head,
+      .compact .detail-code .code-block,
+      .compact .detail-code .explain-bar button:not(.explain-btn) {
+        display: none;
+      }
+
       .side {
         width: var(--side-w);
         flex-shrink: 0;
@@ -1599,15 +1635,20 @@
           });
         }
 
+        // The compact layout (VS Code) has no side column, so each splitter
+        // is wired on its own once it exists.
         function wireSplitters() {
           var ex = document.querySelector(".split-explorer");
           var side = document.querySelector(".split-side");
-          if (!ex || !side || ex.dataset.wired) return false;
-          ex.dataset.wired = "1";
-          side.dataset.wired = "1";
-          startDrag(ex, "explorer");
-          startDrag(side, "side");
-          return true;
+          if (ex && !ex.dataset.wired) {
+            ex.dataset.wired = "1";
+            startDrag(ex, "explorer");
+          }
+          if (side && !side.dataset.wired) {
+            side.dataset.wired = "1";
+            startDrag(side, "side");
+          }
+          return !!ex && (!!side || !!document.querySelector(".body.compact"));
         }
 
         loadSaved();

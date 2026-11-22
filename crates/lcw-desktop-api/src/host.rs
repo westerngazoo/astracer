@@ -105,6 +105,15 @@ fn load_cached_or_analyze(
             ));
             run_full_analyze(engine, root, on_progress)
         }
+        // A saved graph this lcw cannot read (an older store format, a
+        // damaged file) is a cache miss, not a failure: parse instead.
+        Err(EngineError::GraphStore(e)) => {
+            on_progress(progress(
+                "analyze",
+                format!("saved graph unreadable ({e}) — running full analysis"),
+            ));
+            run_full_analyze(engine, root, on_progress)
+        }
         Err(EngineError::GraphStoreDisabled) => {
             on_progress(progress(
                 "analyze",

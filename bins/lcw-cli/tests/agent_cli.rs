@@ -487,6 +487,49 @@ fn view_data_emits_a_laid_out_graph_view() {
 }
 
 #[test]
+fn an_unreadable_saved_graph_is_never_fresh_and_cached_loads_reparse() {
+    // A store lcw cannot read (an older store format, or a damaged file) was
+    // reported `fresh` by `graph --json` on file times alone, so the editor
+    // asked for a cached load, which then failed with the store error.
+    let f = Fixture::new("badstore");
+    let root = f.repo.canonicalize().unwrap();
+    let root = root.to_string_lossy().into_owned();
+    let out = f.lcw(&["view-data", "--json"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let nodes = v["report"]["graph"]["nodes"].as_array().unwrap().len();
+
+    let (info, code) = f.json(&["graph", "--json", "--", &root]);
+    assert_eq!(code, 0);
+    assert_eq!(info["fresh"], true, "{info}");
+    let store = info["store"].as_str().unwrap().to_string();
+    std::fs::write(&store, b"not a graph store").unwrap();
+
+    let (info, _) = f.json(&["graph", "--json", "--", &root]);
+    assert_eq!(info["exists"], true, "{info}");
+    assert_eq!(info["fresh"], false, "{info}");
+
+    let cached = f.lcw(&["view-data", "--json", "--cached", "--", &root]);
+    assert!(
+        cached.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cached.stderr)
+    );
+    let c: Value = serde_json::from_slice(&cached.stdout).unwrap();
+    assert_eq!(
+        c["report"]["graph"]["nodes"].as_array().unwrap().len(),
+        nodes
+    );
+    // The re-analysis rewrote the store, so the next check is fresh again.
+    let (info, _) = f.json(&["graph", "--json", "--", &root]);
+    assert_eq!(info["fresh"], true, "{info}");
+}
+
+#[test]
 fn snippet_languages_and_explain_prompt() {
     let f = Fixture::new("hostcmds");
     let root = f.repo.to_string_lossy().into_owned();

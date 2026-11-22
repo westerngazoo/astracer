@@ -1088,7 +1088,16 @@ fn run_graph_info(args: GraphArgs, out: Out) -> Result<()> {
         } else {
             None
         };
-        let fresh = exists && store_is_fresh(&path, &cfg, &db_path);
+        // The engine's check first: a store it cannot read (another store
+        // format, a damaged file) or one written by another extractor version
+        // is stale however new its file time is. Then the file times,
+        // which also cover `livewalk.toml`.
+        let fresh = exists
+            && matches!(
+                lcw_engine::Engine::new(cfg.clone()).staleness(&path),
+                Ok(None)
+            )
+            && store_is_fresh(&path, &cfg, &db_path);
         return out.print_json(&serde_json::json!({
             "store": db_path.display().to_string(),
             "language": cfg.adapter.language.cache_suffix(),

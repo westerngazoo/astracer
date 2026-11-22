@@ -10,6 +10,7 @@
 //! `R32Uint` target and reading back one texel.
 
 pub mod camera;
+pub mod cfg_layout;
 pub mod filter;
 pub mod flow_view;
 pub mod groups;

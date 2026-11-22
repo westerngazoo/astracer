@@ -487,6 +487,71 @@ fn view_data_emits_a_laid_out_graph_view() {
 }
 
 #[test]
+fn cfg_draws_a_functions_paths_and_links_its_calls() {
+    let f = Fixture::new("cfg");
+    std::fs::write(
+        f.repo.join("src/flow.rs"),
+        "pub fn pick(x: i32) -> i32 {\n    if x > 0 {\n        return super::hub(x);\n    }\n    0\n}\n",
+    )
+    .unwrap();
+    let (v, code) = f.json(&["cfg", "flow::pick", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["at"], "src/flow.rs:1-6");
+    let kinds: Vec<&str> = v["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, vec!["entry", "exit", "branch", "return", "block"]);
+    assert_eq!(v["nodes"][2]["label"], "if x > 0");
+    assert_eq!(v["nodes"][3]["lines"], serde_json::json!([3, 3]));
+    assert!(
+        v["nodes"][3]["callees"][0]["qualified_name"]
+            .as_str()
+            .unwrap()
+            .ends_with("::hub"),
+        "{v}"
+    );
+    let edge = |from: u64, kind: &str| {
+        v["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["from"] == from && e["kind"] == kind)
+    };
+    assert!(
+        edge(2, "true") && edge(2, "false") && edge(3, "next"),
+        "{v}"
+    );
+
+    let text = stdout(&f.lcw(&["cfg", "flow::pick"]));
+    assert!(
+        text.contains("5 boxes") && text.contains("if x > 0"),
+        "{text}"
+    );
+
+    // An unknown function lists candidates and exits 2, as `explain` does.
+    let (v, code) = f.json(&["cfg", "no_such_fn", "--json"]);
+    assert_eq!(code, 2);
+    assert_eq!(v["error"], "not_found");
+}
+
+#[test]
+fn cfg_says_when_a_language_has_no_builder_yet() {
+    let f = Fixture::new("cfgpy");
+    std::fs::write(
+        f.repo.join("app.py"),
+        "def main():\n    if True:\n        return 1\n",
+    )
+    .unwrap();
+    let (v, code) = f.json(&["cfg", "main", "--json", "--language", "python"]);
+    assert_eq!(code, 2, "{v}");
+    assert_eq!(v["error"], "unavailable");
+    assert!(v["message"].as_str().unwrap().contains("python"), "{v}");
+}
+
+#[test]
 fn an_unreadable_saved_graph_is_never_fresh_and_cached_loads_reparse() {
     // A store lcw cannot read (an older store format, or a damaged file) was
     // reported `fresh` by `graph --json` on file times alone, so the editor

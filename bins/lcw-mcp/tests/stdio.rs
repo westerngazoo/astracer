@@ -103,6 +103,7 @@ fn initialize_list_and_call_tools_over_stdio() {
         "search_symbol",
         "crates",
         "api",
+        "cfg",
         "advise",
     ] {
         assert!(tools.contains(&want), "missing tool {want}");

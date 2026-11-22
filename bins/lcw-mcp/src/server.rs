@@ -262,6 +262,12 @@ impl Server {
                     lcw_agent::crates::crates_json(&view, l)
                 }))
             }
+            "cfg" => {
+                let id = find(g, req_str(args, "symbol")?)?;
+                let cf = lcw_agent::cfg::control_flow(repo, id)
+                    .map_err(|e| ToolError(json::error(e.kind(), &e.message())))?;
+                Ok(lcw_agent::cfg::control_flow_json(g, id, &cf))
+            }
             "api" => {
                 let modules = lcw_query::api_modules(g);
                 let Some(query) = args.get("module").and_then(Value::as_str) else {
@@ -539,6 +545,12 @@ fn tool_list() -> Vec<Value> {
             "Rust workspace crate view: per-crate lines/functions, deps, cross-crate call counts, rebuild blast radius (`rebuild` = crates recompiled when it changes), dependency `depth`, the `critical_path`, and crates no shipped binary builds (`not_shipped`, usage `dev_only` = only tests/examples).",
             json!({}),
             &[],
+        ),
+        tool(
+            "cfg",
+            "Control flow of one function (Rust): boxes (entry, exit, block, branch, loop, return, panic) with `lines`, a `label` (condition, pattern, value), the `calls` in each block and their graph `callees`, and arrows (next, true, false, arm, back, break, continue, error for `?`). Read a function's paths without reading the whole body.",
+            json!({ "symbol": { "type": "string" } }),
+            &["symbol"],
         ),
         tool(
             "api",

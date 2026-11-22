@@ -10,7 +10,7 @@ pub use extract::cfg::control_flow;
 pub use extract::module_path_from;
 
 use lcw_core::{
-    AdapterError, CodeGraph, FileFragment, LanguageAdapter, ResolveContext, SourceFile,
+    AdapterError, CodeGraph, ControlFlow, FileFragment, LanguageAdapter, ResolveContext, SourceFile,
 };
 
 /// Rust front end backed by tree-sitter.
@@ -62,6 +62,10 @@ impl LanguageAdapter for RustTreeSitterAdapter {
         ctx: &ResolveContext,
     ) -> Result<CodeGraph, AdapterError> {
         Ok(extract::resolve_fragments_with(fragments, ctx))
+    }
+
+    fn control_flow(&self, source: &str, name: &str, near_line: u32) -> Option<ControlFlow> {
+        control_flow(source, name, near_line)
     }
 }
 

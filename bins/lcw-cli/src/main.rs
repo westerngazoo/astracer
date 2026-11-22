@@ -94,6 +94,10 @@ enum Command {
     Analyze(AnalyzeArgs),
     /// Explain one symbol: its metrics, callers (inputs) and callees (outputs).
     Explain(ExplainArgs),
+    /// The control flow of one function: where it branches, loops, returns
+    /// early or bails out with `?`, with the calls on each path (a diagram's
+    /// boxes and arrows; Rust only for now).
+    Cfg(CfgArgs),
     /// Trace the shortest call path(s) from an entry point to a target symbol.
     Flow(FlowArgs),
     /// Print the code hierarchy (crate ▸ module ▸ type ▸ function) as a tree.
@@ -415,6 +419,19 @@ struct SearchArgs {
     limit: usize,
 
     /// Emit JSON.
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Debug, Args)]
+struct CfgArgs {
+    /// The function: a substring of a qualified name (e.g. `Engine::analyze`).
+    symbol: String,
+
+    #[command(flatten)]
+    repo: RepoArgs,
+
+    /// Emit JSON (boxes, arrows, and each box's callees in the graph).
     #[arg(long)]
     json: bool,
 }
@@ -744,6 +761,7 @@ fn run(cli: Cli) -> Result<()> {
         Command::Entries(args) => run_entries(args, log, out),
         Command::Crates(args) => run_crates(args, log, out),
         Command::Api(args) => run_api(args, log, out),
+        Command::Cfg(args) => run_cfg(args, log, out),
         Command::Advise(args) => run_advise(args, log, out),
         Command::Calls(args) => run_calls(args, log, out),
         Command::Callers(args) => run_callers(args, log, out),
@@ -1157,6 +1175,28 @@ fn emit_store_paths(repo: &Path, cfg: &Config) {
     } else {
         eprintln!("graph store:    (disabled via [graph_store].enabled = false)");
     }
+}
+
+fn run_cfg(args: CfgArgs, log_override: Option<&str>, out: Out) -> Result<()> {
+    let repo = load_repo(&args.repo, log_override)?;
+    let g = &repo.graph;
+    let id = find_symbol(g, &args.symbol, args.json, out)?;
+    let cf = match lcw_agent::cfg::control_flow(&repo, id) {
+        Ok(cf) => cf,
+        Err(e) => {
+            if args.json {
+                out.print_json(&aj::error(e.kind(), &e.message()))?;
+                return Err(Reported.into());
+            }
+            anyhow::bail!(e.message());
+        }
+    };
+    if args.json {
+        out.print_json(&lcw_agent::cfg::control_flow_json(g, id, &cf))?;
+    } else {
+        print!("{}", nav::format_cfg(g, id, &cf));
+    }
+    Ok(())
 }
 
 fn run_explain(args: ExplainArgs, log_override: Option<&str>, out: Out) -> Result<()> {

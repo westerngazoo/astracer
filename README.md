@@ -152,6 +152,7 @@ lcw advise --path ../myrepo --exclude-tests
 lcw advise --path ../myrepo --exclude-tests --dimension perf --json
 lcw crates --path ../myrepo
 lcw api garust --path ../myrepo   # what a crate exposes, re-exports included
+lcw cfg "Engine::analyze"         # one function's branches, loops and early exits
 ```
 
 `lcw advise` ranks findings P0 / P1 / P2, each with a dimension (`perf`,

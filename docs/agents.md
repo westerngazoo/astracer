@@ -31,6 +31,7 @@ Binaries: `target/release/lcw` and `target/release/lcw-mcp`.
 | How are the crates wired? What rebuilds when one changes? | `lcw crates --json` | `crates` |
 | What should I improve first? | `lcw advise --exclude-tests --json` | `advise` |
 | What does this crate expose? Where do I start in a facade crate? | `lcw api garust --json` | `api` |
+| What paths does this function take (branches, loops, early returns, `?`)? | `lcw cfg "Engine::analyze" --json` | `cfg` |
 
 A good loop before editing a function: `search` (if unsure of the name), then
 `span` to get `file:start-end`, `explain` for its neighbours, and `impact`
@@ -106,7 +107,7 @@ keeps each repo's graph in memory and re-checks source mtimes at most every
 are absolute. Set `LCW_MCP_LOG=info` to log tool timings to stderr.
 
 Tools: `explain`, `callers`, `callees`, `impact`, `span`, `flow`, `outline`,
-`entries`, `search_symbol`, `crates`, `api`, `advise`.
+`entries`, `search_symbol`, `crates`, `api`, `cfg`, `advise`.
 
 `crates` (CLI `lcw crates [--json]`) is the Cargo workspace view: per crate
 `lines`, `functions`, `deps`, `dependents`, `rebuild` (crates recompiled when
@@ -124,6 +125,14 @@ alias, macro, constant or another library's item). Re-exports come first in
 source order, each with `via` (its `pub use` line), then the module's own
 public types and functions. Without a module it lists the modules
 (`{"modules":[…]}`); an unknown one is `not_found` with that list (exit 2).
+
+`cfg` (CLI `lcw cfg <symbol> [--json]`, Rust only for now) is one function's
+control flow: `{"schema":1,"function":…,"at":"file:start-end","nodes":[…],"edges":[…]}`.
+Nodes are `entry`, `exit`, `block`, `branch`, `loop`, `return`, `panic`, each
+with `lines`, a `label` (condition, pattern, returned value), the `calls`
+written in it and their graph `callees`; edges are `next`, `true`, `false`,
+`arm` (with the pattern), `back`, `break`, `continue` and `error` (a `?`).
+Another language answers `unavailable` (exit 2).
 
 `advise` (CLI `lcw advise [path] [--dimension perf|composability|incrementality|scalability|all] [--exclude-tests] [--limit N] [--json]`)
 returns ranked findings: `{"schema":1,"counts":{"P0":2,"P1":13,"P2":5},"findings":[…]}`,

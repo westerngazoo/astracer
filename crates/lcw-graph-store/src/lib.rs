@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use lcw_core::{EdgeExport, EdgeKind, GraphSnapshot, Node, NodeKind, SourceSpan};
+use lcw_core::{EdgeExport, EdgeKind, GraphSnapshot, Node, NodeKind, ReExport, SourceSpan};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
@@ -15,7 +15,7 @@ pub const DB_FILENAME: &str = "graph.sqlite";
 
 /// Bump when table layout or serialization changes. Stores of another
 /// version are refused on read (the engine re-analyzes) and rebuilt on write.
-pub const STORE_VERSION: u32 = 4;
+pub const STORE_VERSION: u32 = 5;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -65,8 +65,9 @@ pub fn write_with_meta(
     let tx = conn.transaction()?;
     // Recreate rather than clear, so a store with an older layout is upgraded.
     tx.execute_batch(
-        "DROP TABLE IF EXISTS edges; DROP TABLE IF EXISTS nodes;
-         DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS meta;",
+        "DROP TABLE IF EXISTS exports; DROP TABLE IF EXISTS edges;
+         DROP TABLE IF EXISTS nodes; DROP TABLE IF EXISTS files;
+         DROP TABLE IF EXISTS meta;",
     )?;
     init_schema(&tx)?;
     tx.execute(
@@ -145,6 +146,24 @@ pub fn write_with_meta(
             ],
         )?;
     }
+    for x in &snapshot.exports {
+        let span = &x.span;
+        tx.execute(
+            "INSERT INTO exports (
+                module, name, target, file_id, start_line, start_col, end_line, end_col
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                x.module,
+                x.name,
+                x.target,
+                span.file as i64,
+                span.start_line as i64,
+                span.start_col as i64,
+                span.end_line as i64,
+                span.end_col as i64,
+            ],
+        )?;
+    }
     tx.commit()?;
     Ok(())
 }
@@ -161,10 +180,12 @@ pub fn read(path: &Path) -> Result<GraphSnapshot, StoreError> {
     let files = load_files(&conn)?;
     let nodes = load_nodes(&conn)?;
     let edges = load_edges(&conn)?;
+    let exports = load_exports(&conn)?;
     Ok(GraphSnapshot {
         files,
         nodes,
         edges,
+        exports,
     })
 }
 
@@ -246,6 +267,16 @@ fn init_schema(conn: &Connection) -> Result<(), StoreError> {
             awaited INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY (from_id, to_id, kind)
         );
+        CREATE TABLE IF NOT EXISTS exports (
+            module TEXT NOT NULL,
+            name TEXT NOT NULL,
+            target TEXT NOT NULL,
+            file_id INTEGER NOT NULL,
+            start_line INTEGER NOT NULL,
+            start_col INTEGER NOT NULL,
+            end_line INTEGER NOT NULL,
+            end_col INTEGER NOT NULL
+        );
         ",
     )?;
     Ok(())
@@ -270,6 +301,30 @@ fn check_version(conn: &Connection) -> Result<(), StoreError> {
         None => return Err(StoreError::Corrupt("missing meta.version".into())),
     }
     Ok(())
+}
+
+/// `pub use` items in insertion order (`rowid`), which is source order.
+fn load_exports(conn: &Connection) -> Result<Vec<ReExport>, StoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT module, name, target, file_id, start_line, start_col, end_line, end_col
+         FROM exports ORDER BY rowid ASC",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok(ReExport {
+            module: r.get(0)?,
+            name: r.get(1)?,
+            target: r.get(2)?,
+            span: SourceSpan {
+                file: r.get::<_, i64>(3)? as u32,
+                start_line: r.get::<_, i64>(4)? as u32,
+                start_col: r.get::<_, i64>(5)? as u32,
+                end_line: r.get::<_, i64>(6)? as u32,
+                end_col: r.get::<_, i64>(7)? as u32,
+            },
+        })
+    })?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(StoreError::from)
 }
 
 fn load_files(conn: &Connection) -> Result<Vec<std::path::PathBuf>, StoreError> {
@@ -488,6 +543,19 @@ mod tests {
                 .with_awaited(true),
         );
 
+        g.add_export(ReExport {
+            module: "m".into(),
+            name: "Thing".into(),
+            target: "other::Thing".into(),
+            span: SourceSpan::new(f, 9, 0, 9, 24),
+        });
+        g.add_export(ReExport {
+            module: "m".into(),
+            name: "*".into(),
+            target: "other::prelude".into(),
+            span: SourceSpan::new(f, 10, 0, 10, 26),
+        });
+
         let snap = g.snapshot();
         let path = temp_db();
         write(&path, &snap).unwrap();
@@ -495,6 +563,7 @@ mod tests {
         let also = load_graph(&path).unwrap();
         assert_eq!(also.nodes.len(), back.nodes.len());
         let g2 = CodeGraph::from_snapshot(back);
+        assert_eq!(g2.exports(), g.exports());
         assert_eq!(g2.node_count(), 2);
         assert_eq!(g2.edge_count(), 1);
         let (_, e) = g2.edges_out(a).next().unwrap();

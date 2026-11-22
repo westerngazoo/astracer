@@ -331,6 +331,52 @@ fn advise_ranks_located_findings() {
 }
 
 #[test]
+fn api_lists_a_crates_re_exports_and_rejects_unknown_modules() {
+    let f = Fixture::new("api");
+    let geo = f.repo.join("crates/geo/src");
+    std::fs::create_dir_all(&geo).unwrap();
+    std::fs::write(
+        geo.join("lib.rs"),
+        "pub mod motor;\npub use motor::Motor;\n",
+    )
+    .unwrap();
+    std::fs::write(
+        geo.join("motor.rs"),
+        "pub struct Motor;\nimpl Motor {\n    pub fn identity() -> Self { Motor }\n}\n",
+    )
+    .unwrap();
+
+    let (v, code) = f.json(&["api", "geo", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["module"], "geo");
+    let motor = &v["items"][0];
+    assert_eq!(motor["name"], "Motor", "{v}");
+    assert_eq!(motor["kind"], "type");
+    assert_eq!(motor["path"], "geo::motor::Motor");
+    assert_eq!(motor["functions"], 1);
+    assert_eq!(motor["at"], "crates/geo/src/motor.rs:3");
+    assert_eq!(motor["via"], "crates/geo/src/lib.rs:2");
+
+    let (v, code) = f.json(&["api", "--json"]);
+    assert_eq!(code, 0);
+    assert!(
+        v["modules"].as_array().unwrap().iter().any(|m| m == "geo"),
+        "{v}"
+    );
+
+    let (v, code) = f.json(&["api", "nope", "--json"]);
+    assert_eq!(code, 2, "{v}");
+    assert_eq!(v["error"], "not_found");
+    assert!(
+        v["modules"].as_array().unwrap().iter().any(|m| m == "geo"),
+        "{v}"
+    );
+
+    let o = f.lcw(&["api", "geo"]);
+    assert!(stdout(&o).contains("type     Motor"), "{}", stdout(&o));
+}
+
+#[test]
 fn ambiguous_and_unknown_symbols_list_candidates_and_exit_2() {
     let f = Fixture::new("lookup");
     let (v, code) = f.json(&["explain", "new", "--json"]);

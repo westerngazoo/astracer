@@ -20,7 +20,7 @@ pub mod workspace;
 
 pub use adapter::{AdapterError, LanguageAdapter, ResolveContext};
 pub use diagnostic::{Diagnostic, Severity};
-pub use fragment::{CallKind, FileFragment, RawCall};
+pub use fragment::{CallKind, FileFragment, RawCall, ReExport, TypeAlias};
 pub use graph::{
     CodeGraph, Edge, EdgeExport, EdgeKind, GraphExport, GraphSnapshot, Node, NodeFlags, NodeKind,
     NodeStats, SourceSpan,

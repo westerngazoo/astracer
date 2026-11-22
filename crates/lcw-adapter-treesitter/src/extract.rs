@@ -13,8 +13,11 @@
 //! unique in the repo and not one every std type has (see
 //! [`is_ubiquitous_method`]). A wrong edge is worse than a missing one.
 
+mod alias;
 mod infer;
+mod reexport;
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -25,7 +28,9 @@ use lcw_core::{
 };
 use tree_sitter::{Node as TsNode, Parser};
 
+use alias::{collect_aliases, AliasTable};
 use infer::{FileTypes, LocalTypes};
+use reexport::{collect_exports, ModuleIndex};
 
 /// Parse a batch of Rust files into a single call graph.
 ///
@@ -105,10 +110,17 @@ fn extract_with_parser(parser: &mut Parser, sf: &SourceFile) -> Result<FileFragm
     // rest, so their spawn edge and their own calls link like any other.
     defs.extend(spawned);
 
+    let mut aliases = Vec::new();
+    collect_aliases(tree.root_node(), &sf.text, &module_base, &mut aliases);
+    let mut exports = Vec::new();
+    collect_exports(tree.root_node(), &sf.text, &module_base, &mut exports);
+
     Ok(FileFragment {
         path: sf.path.clone(),
         defs,
         calls,
+        aliases,
+        exports,
     })
 }
 
@@ -137,10 +149,15 @@ pub fn resolve_fragments_with(fragments: &[FileFragment], ctx: &ResolveContext) 
     // Every definition's module path keyed by its last segment: for methods,
     // the impl/trait type that owns them.
     let mut owners: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut aliases = AliasTable::default();
     for frag in fragments {
         let file = graph.intern_file(frag.path.clone());
         let home = file_home(crates, &frag.path);
         map.set_file(file, home);
+        for alias in &frag.aliases {
+            aliases.add(alias, home.0);
+        }
+
         for def in &frag.defs {
             let mut node = def.clone();
             node.span = with_file(node.span, file);
@@ -160,6 +177,19 @@ pub fn resolve_fragments_with(fragments: &[FileFragment], ctx: &ResolveContext) 
     for ids in by_short.values_mut() {
         ids.sort_unstable_by_key(|id| id.0);
         ids.dedup();
+    }
+
+    // Re-exports, once every module is known: a relative `use` path
+    // (`pub use world::Body;`) is anchored at the local module it names.
+    let modules = ModuleIndex::new(graph.nodes().map(|n| n.module_path.as_str()));
+    for frag in fragments {
+        let file = graph.intern_file(frag.path.clone());
+        for export in &frag.exports {
+            let mut export = export.clone();
+            export.span = with_file(export.span, file);
+            export.target = modules.anchor(&export.module, &export.target);
+            graph.add_export(export);
+        }
     }
 
     // Pass 2: calls / edges.
@@ -197,7 +227,7 @@ pub fn resolve_fragments_with(fragments: &[FileFragment], ctx: &ResolveContext) 
                 short: rc.short.clone(),
                 receiver: rc.receiver.clone(),
             };
-            let target = resolve_target(&mut graph, &by_short, &owners, &callee, &scope);
+            let target = resolve_target(&mut graph, &by_short, &owners, &aliases, &callee, &scope);
             let edge_kind = if graph.node(target).kind == NodeKind::External {
                 EdgeKind::Unresolved
             } else {
@@ -268,10 +298,15 @@ impl CrateMap {
 
     /// May code in `from` (test code when `dev`) name definition `target`?
     fn allows(&self, from: Option<CrateIdx>, dev: bool, target: NodeId) -> bool {
+        let to = self.node_crate.get(target.index()).copied().flatten();
+        self.allows_crate(from, dev, to)
+    }
+
+    /// May code in `from` (test code when `dev`) name an item of crate `to`?
+    fn allows_crate(&self, from: Option<CrateIdx>, dev: bool, to: Option<CrateIdx>) -> bool {
         let Some(vis) = &self.vis else {
             return true;
         };
-        let to = self.node_crate.get(target.index()).copied().flatten();
         vis.allows(from, to, dev)
     }
 }
@@ -1169,10 +1204,16 @@ fn resolve_spawn(
     rc: &RawCall,
     scope: &CallerScope,
 ) -> Option<NodeId> {
-    if let Some(id) = graph.node_by_qualified(&rc.path) {
+    // As written first: a spawned closure's synthetic name (`main::<spawned@L4>`)
+    // looks like generic arguments but is the exact key.
+    let plain = strip_turbofish(&rc.path);
+    let exact = graph
+        .node_by_qualified(&rc.path)
+        .or_else(|| graph.node_by_qualified(&plain));
+    if let Some(id) = exact {
         return (graph.node(id).kind != NodeKind::External).then_some(id);
     }
-    let qualifiers = path_qualifiers(&rc.path);
+    let qualifiers = path_qualifiers(&plain);
     let caller_crate = scope.module.split("::").next().unwrap_or("");
     let eligible: Vec<NodeId> = by_short
         .get(&rc.short)?
@@ -1199,6 +1240,7 @@ fn resolve_target(
     graph: &mut CodeGraph,
     by_short: &HashMap<String, Vec<NodeId>>,
     owners: &HashMap<String, HashSet<String>>,
+    aliases: &AliasTable,
     call: &Callee,
     scope: &CallerScope,
 ) -> NodeId {
@@ -1209,18 +1251,49 @@ fn resolve_target(
         let key = call.path.clone();
         return graph.intern_node(&key, || Node::external(key.clone()));
     }
+    // Generic arguments are not qualifiers (ADR 0001 step 1); the external
+    // key below keeps the path as written.
+    let plain = strip_turbofish(&call.path);
     // Exact qualified match wins (helps `Type::assoc` and scoped paths).
     if call.path.contains("::") {
-        if let Some(id) = graph.node_by_qualified(&call.path) {
+        let exact = graph
+            .node_by_qualified(&call.path)
+            .or_else(|| graph.node_by_qualified(&plain));
+        if let Some(id) = exact {
             return id;
         }
     }
     if call.kind == CallClass::Method {
-        if let Some(id) = resolve_method(graph, by_short, owners, call, scope) {
+        // A receiver typed by an alias (`p: &Cga3`) is its target's receiver.
+        let unaliased = call
+            .receiver
+            .as_deref()
+            .and_then(|ty| aliases.unalias(owners, &last_segment(ty), scope))
+            .map(|ty| Callee {
+                receiver: Some(ty),
+                ..call.clone()
+            });
+        if let Some(id) = resolve_method(
+            graph,
+            by_short,
+            owners,
+            unaliased.as_ref().unwrap_or(call),
+            scope,
+        ) {
             return id;
         }
     } else if let Some(cands) = by_short.get(&call.short) {
-        let mut qualifiers = path_qualifiers(&call.path);
+        let aliased: String;
+        let mut qualifiers = path_qualifiers(&plain);
+        // `Alias::f` is `Target::f` (ADR 0001 step 2). Only the type position,
+        // the qualifier right before the name, can be an alias.
+        if let Some(target) = qualifiers
+            .last()
+            .and_then(|q| aliases.unalias(owners, q, scope))
+        {
+            aliased = format!("{target}::{}", call.short);
+            qualifiers = path_qualifiers(&aliased);
+        }
         // `Self::f()` is `T::f()` for the impl's `T`.
         if let Some(ty) = &call.receiver {
             qualifiers.push(ty);
@@ -1401,6 +1474,36 @@ fn is_ubiquitous_method(name: &str) -> bool {
     )
 }
 
+/// A call path without its generic arguments: `Multivector::<A, T>::zero`
+/// becomes `Multivector::zero`, so the qualifier is the type, not `<A, T>`
+/// (ADR 0001 step 1). Nested arguments and `->` inside them are skipped.
+///
+/// A qualified-self path (`<T as Trait>::f`, `<T>::f`) is returned as
+/// written: its `<...>` *is* the qualifier, and dropping it would leave a
+/// bare `f` free to bind any same-named definition, an invented edge.
+fn strip_turbofish(path: &str) -> Cow<'_, str> {
+    if path.starts_with('<') || !path.contains('<') {
+        return Cow::Borrowed(path);
+    }
+    let mut out = String::with_capacity(path.len());
+    let mut depth = 0u32;
+    let mut prev = ' ';
+    for ch in path.chars() {
+        match ch {
+            '<' => depth += 1,
+            '>' if depth > 0 && prev != '-' => depth -= 1,
+            _ if depth == 0 => out.push(ch),
+            _ => {}
+        }
+        prev = ch;
+    }
+    // `A::<T>::f` is now `A::::f`.
+    while out.contains("::::") {
+        out = out.replace("::::", "::");
+    }
+    Cow::Owned(out.trim_end_matches("::").to_string())
+}
+
 /// The qualifying segments of a call path (`Calc::new` -> `["Calc"]`,
 /// `a::b::f` -> `["a", "b"]`), dropping relative heads that name no scope.
 fn path_qualifiers(path: &str) -> Vec<&str> {
@@ -1473,6 +1576,11 @@ impl CallerScope<'_> {
     /// not depend on is never what the call names, however well it matches.
     fn sees(&self, target: NodeId) -> bool {
         self.crates.allows(self.krate, self.dev, target)
+    }
+
+    /// [`sees`](Self::sees) for an item that is not a node (a type alias).
+    fn sees_crate(&self, krate: Option<CrateIdx>) -> bool {
+        self.crates.allows_crate(self.krate, self.dev, krate)
     }
 }
 
@@ -1552,6 +1660,7 @@ fn callkind_to_class(k: CallKind) -> CallClass {
     }
 }
 
+#[derive(Clone)]
 struct Callee {
     kind: CallClass,
     /// Full callee text as written (e.g. `Type::foo`, `foo`, `bar`).
@@ -1880,4 +1989,36 @@ pub fn module_path_from(path: &Path) -> String {
 
 fn sanitize(s: &str) -> String {
     s.replace(['-', '.', ' '], "_")
+}
+
+#[cfg(test)]
+mod turbofish_tests {
+    use super::strip_turbofish;
+
+    #[test]
+    fn generic_arguments_are_dropped_from_call_paths() {
+        assert_eq!(
+            strip_turbofish("Multivector::<A, T>::zero"),
+            "Multivector::zero"
+        );
+        assert_eq!(strip_turbofish("Dual::<DualF>::new"), "Dual::new");
+        assert_eq!(
+            strip_turbofish("a::B::<Vec<u8>, std::vec::Vec<f64>>::f"),
+            "a::B::f"
+        );
+        assert_eq!(strip_turbofish("Box::<dyn Fn() -> u8>::new"), "Box::new");
+        assert_eq!(strip_turbofish("parse::<u32>"), "parse");
+    }
+
+    #[test]
+    fn paths_without_generics_or_with_a_qualified_self_are_untouched() {
+        assert_eq!(strip_turbofish("Calc::new"), "Calc::new");
+        assert_eq!(strip_turbofish("helper"), "helper");
+        assert_eq!(
+            strip_turbofish("<T as Default>::default"),
+            "<T as Default>::default"
+        );
+        assert_eq!(strip_turbofish("<T>::make"), "<T>::make");
+        assert_eq!(strip_turbofish(""), "");
+    }
 }

@@ -225,6 +225,35 @@ fn write_outline_node(
 // entries
 // ---------------------------------------------------------------------------
 
+/// Render a module's public API: one line per name with its kind, where it
+/// lives, how many functions are behind it and the `pub use` that exposes it.
+pub fn format_api(graph: &CodeGraph, api: &lcw_query::PublicApi, limit: usize) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "{}: {} public names", api.module, api.items.len());
+    for i in api.items.iter().take(limit) {
+        let fns = match i.kind {
+            lcw_query::ApiKind::Item => String::new(),
+            _ => format!(" ({} fn)", i.functions),
+        };
+        let via = i
+            .via
+            .and_then(|s| graph.file_path(s.file()).map(|p| (p, s.start_line)))
+            .map(|(p, l)| format!("   via {}:{l}", display_path(p)))
+            .unwrap_or_default();
+        let _ = writeln!(
+            out,
+            "  {:<8} {:<24} {}{fns}{via}",
+            i.kind.as_str(),
+            i.name,
+            i.path
+        );
+    }
+    if api.items.len() > limit {
+        let _ = writeln!(out, "  ... +{} more", api.items.len() - limit);
+    }
+    out
+}
+
 /// Render entry points grouped by kind. `reach[i]`, when present, is the
 /// number of internal functions reachable from `entries[i]`.
 pub fn format_entries(

@@ -262,6 +262,26 @@ impl Server {
                     lcw_agent::crates::crates_json(&view, l)
                 }))
             }
+            "api" => {
+                let modules = lcw_query::api_modules(g);
+                let Some(query) = args.get("module").and_then(Value::as_str) else {
+                    return Ok(serde_json::json!({ "schema": 1, "modules": modules }));
+                };
+                let module = query.replace('-', "_");
+                let api = lcw_query::public_api(g, &module).ok_or_else(|| {
+                    let (mut near, rest): (Vec<String>, Vec<String>) = modules
+                        .iter()
+                        .cloned()
+                        .partition(|m| m.contains(module.as_str()));
+                    near.extend(rest);
+                    near.truncate(lcw_agent::MAX_CANDIDATES);
+                    ToolError(json::api_not_found(query, &near))
+                })?;
+                let limit = opt_u64(args, "limit").map_or(60, |n| n as usize);
+                Ok(lcw_agent::fit_json(budget, |l| {
+                    json::public_api(g, &api, limit.min(l))
+                }))
+            }
             "advise" => {
                 let dim = match args.get("dimension").and_then(Value::as_str) {
                     None => None,
@@ -359,7 +379,7 @@ fn initialize(params: &Value) -> Value {
         "protocolVersion": version,
         "capabilities": { "tools": { "listChanged": false } },
         "serverInfo": { "name": "lcw-mcp", "version": env!("CARGO_PKG_VERSION") },
-        "instructions": "Livewalk call-graph navigation. Prefer `span` (exact file:start-end of a definition) and `explain` (callers/callees with call sites) over reading whole files; use `impact` before changing a function, `search_symbol` when unsure of a name, `crates` for the workspace's crate structure, `advise` (with `exclude_tests: true`) for ranked improvement findings. Every tool takes `repo` (absolute path). Results are schema-1 JSON; lists cut by the token budget carry `<list>_more: N`.",
+        "instructions": "Livewalk call-graph navigation. Prefer `span` (exact file:start-end of a definition) and `explain` (callers/callees with call sites) over reading whole files; use `impact` before changing a function, `search_symbol` when unsure of a name, `crates` for the workspace's crate structure, `api` for what a crate or module exposes (start here in a facade crate), `advise` (with `exclude_tests: true`) for ranked improvement findings. Every tool takes `repo` (absolute path). Results are schema-1 JSON; lists cut by the token budget carry `<list>_more: N`.",
     })
 }
 
@@ -518,6 +538,15 @@ fn tool_list() -> Vec<Value> {
             "crates",
             "Rust workspace crate view: per-crate lines/functions, deps, cross-crate call counts, rebuild blast radius (`rebuild` = crates recompiled when it changes), dependency `depth`, the `critical_path`, and crates no shipped binary builds (`not_shipped`, usage `dev_only` = only tests/examples).",
             json!({}),
+            &[],
+        ),
+        tool(
+            "api",
+            "A module's public API: its own public functions and types plus what it re-exports with `pub use`, each with kind (function/type/module/item), path, function count, `at` and the `via` pub use line. Where to start in a facade crate whose lib.rs has no functions. Without `module`, lists the modules.",
+            json!({
+                "module": { "type": "string", "description": "Module path, e.g. `garust_core` or `garust_core::pga` (a crate name's `-` is fine)." },
+                "limit": { "type": "integer", "minimum": 1, "description": "Max names (default 60)." },
+            }),
             &[],
         ),
         tool(

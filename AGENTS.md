@@ -58,6 +58,16 @@ When adding or changing code, keep an eye on:
   method or a `Type::f`), and a macro never to a function. In every language
   a bare `f()` never binds to a method; `x.f()` stays open where it may be a
   package or module function (`pkg.F()`, `os.path.join()`).
+- Generic arguments are not qualifiers: `Type::<A, B>::f` matches like
+  `Type::f`, after the call path as written gets the first chance at an exact
+  match. A qualified-self path (`<T as Trait>::f`) keeps its `<...>`, since
+  dropping it would leave a bare name free to bind anything
+  ([ADR 0001](docs/decisions/0001-rust-reexports-and-type-aliases.md)).
+- A type alias stands for its target (`Cga3::f` and a receiver typed `Cga3`
+  resolve as `Multivector`'s) only when the name is not a type the repo owns,
+  the alias's crate is visible to the caller, the visible aliases of that name
+  agree (own module, then own crate, then all), and the chain ends within 4
+  hops without looping. Otherwise the call stays as written.
 
 ## Coding conventions
 - Rust 2021, `cargo fmt` clean, `cargo clippy` warning-free.

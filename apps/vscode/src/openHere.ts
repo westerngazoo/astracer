@@ -1,7 +1,7 @@
 import * as vscode from "vscode";
 
 import { Lcw } from "./lcw";
-import { GraphPanel, pickFolder } from "./panel";
+import { FocusTarget, GraphPanel, pickFolder } from "./panel";
 import {
   confirmLoadText,
   GraphInfo,
@@ -65,6 +65,7 @@ export async function openGraphHere(
   lcw: Lcw,
   uri: vscode.Uri | undefined,
   origin: Origin,
+  opts: { cfg?: boolean } = {},
 ): Promise<void> {
   const editor = vscode.window.activeTextEditor;
   let target = uri?.scheme === "file" ? uri.fsPath : undefined;
@@ -81,10 +82,10 @@ export async function openGraphHere(
   }
 
   const isDir = isDirectory(target);
-  let focus: { file: string; line?: number } | undefined;
+  let focus: FocusTarget | undefined;
   if (!isDir) {
     const atCursor = origin !== "explorer" && editor?.document.uri.fsPath === target;
-    focus = { file: target, line: atCursor ? editor.selection.active.line + 1 : undefined };
+    focus = { file: target, line: atCursor ? editor.selection.active.line + 1 : undefined, cfg: opts.cfg };
   }
 
   let root = projectRootFor(target, isDir);
@@ -141,7 +142,11 @@ export async function openGraphHere(
 }
 
 /** "Reveal in Graph": select the function at the cursor in its project's panel (opening it if needed). */
-export async function revealInGraph(context: vscode.ExtensionContext, lcw: Lcw): Promise<void> {
+export async function revealInGraph(
+  context: vscode.ExtensionContext,
+  lcw: Lcw,
+  cfg = false,
+): Promise<void> {
   const editor = vscode.window.activeTextEditor;
   if (!editor || editor.document.uri.scheme !== "file") {
     void vscode.window.showWarningMessage("Livewalk: open a source file first");
@@ -151,8 +156,8 @@ export async function revealInGraph(context: vscode.ExtensionContext, lcw: Lcw):
   const line = editor.selection.active.line + 1;
   const panel = GraphPanel.get(projectRootFor(file, false)) ?? GraphPanel.containing(file);
   if (panel) {
-    panel.reveal({ file, line });
+    panel.reveal({ file, line, cfg });
     return;
   }
-  await openGraphHere(context, lcw, editor.document.uri, "editor");
+  await openGraphHere(context, lcw, editor.document.uri, "editor", { cfg });
 }

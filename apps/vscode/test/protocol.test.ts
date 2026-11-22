@@ -23,6 +23,9 @@ import {
   stageFraction,
   queryArgs,
   VSCODE_LANGUAGE_IDS,
+  cfgArgs,
+  lcwErrorMessage,
+  METHODS,
 } from "../src/protocol";
 import * as fs from "fs";
 import * as path from "path";
@@ -263,4 +266,36 @@ test("every file extension lcw parses has a VS Code id, a CodeLens default and t
   for (const id of ["onLanguage:python", "onLanguage:go", "onLanguage:typescript", "onLanguage:cpp"]) {
     assert.ok(pkg.activationEvents.includes(id), id);
   }
+});
+
+test("controlFlow requests run lcw cfg on the exact function in its repository", () => {
+  assert.deepEqual(cfgArgs({ path: "/r", symbol: "crate::f", language: "rust" }, "/w"), [
+    "cfg", "--json", "--path", "/r", "--language", "rust", "--", "crate::f",
+  ]);
+  // No path in the request: the panel's root.
+  assert.deepEqual(cfgArgs({ symbol: "a::b" }, "/w"), ["cfg", "--json", "--path", "/w", "--", "a::b"]);
+  assert.ok(METHODS.includes("controlFlow"));
+});
+
+test("controlFlow requests without a function are rejected", () => {
+  assert.throws(() => cfgArgs({ path: "/r" }, "/w"), /function name/);
+  assert.throws(() => cfgArgs({ path: "/r", symbol: "  " }, "/w"), /function name/);
+  assert.throws(() => cfgArgs({ symbol: "f" }, ""), /repository path/);
+});
+
+test("lcw JSON errors become readable messages", () => {
+  assert.equal(
+    lcwErrorMessage('{"schema":1,"error":"unavailable","message":"not available for python yet"}'),
+    "not available for python yet",
+  );
+  assert.equal(lcwErrorMessage('{"schema":1,"error":"not_found","query":"nope","candidates":[]}'), "not_found: nope");
+  assert.equal(lcwErrorMessage("plain text"), undefined);
+  assert.equal(lcwErrorMessage("{}"), undefined);
+});
+
+test("Analyze Function focus messages ask for the flow diagram", () => {
+  assert.equal(focusMessage("/r/a.rs", 5, undefined, true).cfg, true);
+  assert.equal(focusMessage("/r/a.rs", 5).cfg, undefined);
+  // The webview's FocusRequest decodes `cfg` (serde default false).
+  assert.deepEqual(Object.keys(focusMessage("/f", 3, undefined, true)).sort(), ["cfg", "file", "line", "type"]);
 });

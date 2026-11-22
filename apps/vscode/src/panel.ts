@@ -4,12 +4,14 @@ import * as path from "path";
 import * as vscode from "vscode";
 
 import { explainFunction } from "./explain";
-import { Lcw } from "./lcw";
+import { Lcw, LcwError } from "./lcw";
 import { relocateIn, symbolAtLine } from "./live";
 import { openRange, resolveFile } from "./nav";
 import { snippetWindow } from "./relocate";
 import {
+  lcwErrorMessage,
   analyzeArgs,
+  cfgArgs,
   AnalyzeParams,
   EchoGuard,
   ExtensionMessage,
@@ -37,14 +39,21 @@ export function syncEditorEnabled(): boolean {
 }
 
 /** What a new panel loads first. */
+/** A function to select: the editor file and cursor line; `cfg` also opens its flow diagram. */
+export interface FocusTarget {
+  file: string;
+  line?: number;
+  cfg?: boolean;
+}
+
 export interface PanelLoad {
   /** Project root: the panel's identity and the repository analyzed on open. */
   root: string;
   language?: string;
   /** Load the saved graph (it is fresh) instead of parsing. */
   cached: boolean;
-  /** Function to select once loaded. */
-  focus?: { file: string; line?: number };
+  /** Function to select once loaded (and, with `cfg`, to diagram). */
+  focus?: FocusTarget;
 }
 
 /**
@@ -103,7 +112,7 @@ export class GraphPanel {
     GraphPanel.panels.set(root, gp);
     if (load.focus?.line) {
       // The initial focus meta matches by line; this one also names the live definition.
-      gp.focus(load.focus.file, load.focus.line);
+      gp.focus(load.focus.file, load.focus.line, false, load.focus.cfg);
     }
     return gp;
   }
@@ -126,10 +135,10 @@ export class GraphPanel {
   }
 
   /** Bring the panel forward (keeping the editor focused) and select `focus`. */
-  reveal(focus?: { file: string; line?: number }): void {
+  reveal(focus?: FocusTarget): void {
     this.panel.reveal(this.panel.viewColumn, true);
     if (focus) {
-      this.focus(focus.file, focus.line);
+      this.focus(focus.file, focus.line, false, focus.cfg);
     }
   }
 
@@ -138,18 +147,18 @@ export class GraphPanel {
    * the webview holds it until the graph is ready; `onlyIfLoaded` drops it
    * instead (cursor following).
    */
-  focus(file: string, line?: number, onlyIfLoaded = false): void {
+  focus(file: string, line?: number, onlyIfLoaded = false, cfg = false): void {
     if (onlyIfLoaded && !this.loaded) {
       return;
     }
-    void this.focusMessageFor(file, line).then((msg) => this.post(msg));
+    void this.focusMessageFor(file, line, cfg).then((msg) => this.post(msg));
   }
 
   /** A focus message naming the live definition at `line`, when the file is open in an editor. */
-  private async focusMessageFor(file: string, line?: number): Promise<ExtensionMessage> {
+  private async focusMessageFor(file: string, line?: number, cfg = false): Promise<ExtensionMessage> {
     const doc = line ? openDocument(file) : undefined;
     const sym = doc && line ? await symbolAtLine(doc, line).catch(() => undefined) : undefined;
-    return focusMessage(file, line, sym && { name: sym.name, containers: sym.containers, line: sym.start });
+    return focusMessage(file, line, sym && { name: sym.name, containers: sym.containers, line: sym.start }, cfg);
   }
 
   private html(media: vscode.Uri, webviewDir: vscode.Uri, load: PanelLoad): string {
@@ -216,6 +225,14 @@ export class GraphPanel {
       case "reveal":
         await this.revealSource(params as unknown as RevealParams, root);
         return { result: null };
+      case "controlFlow":
+        try {
+          return { resultJson: await this.lcw.run(cfgArgs(params, root), { cwd: root }) };
+        } catch (e) {
+          // `lcw cfg --json` answers errors as JSON on stdout (exit 2): show its message.
+          const message = e instanceof LcwError ? lcwErrorMessage(e.stdout) : undefined;
+          throw message ? new Error(message) : e;
+        }
     }
   }
 

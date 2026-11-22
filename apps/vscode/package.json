@@ -2,7 +2,7 @@
   "name": "livewalk",
   "displayName": "Livewalk (Live Code Walk)",
   "description": "Call graph, Code and Flow views for your workspace, with jump-to-source, caller CodeLens and flow-to-here, powered by the lcw CLI.",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "publisher": "livewalk",
   "license": "MIT OR Apache-2.0",
   "repository": {
@@ -84,6 +84,11 @@
         "command": "livewalk.clearAdvice",
         "title": "Clear Advice",
         "category": "Livewalk"
+      },
+      {
+        "command": "livewalk.analyzeFunction",
+        "title": "Analyze Function (flow diagram)",
+        "category": "Livewalk"
       }
     ],
     "menus": {
@@ -101,6 +106,11 @@
         {
           "command": "livewalk.showFlowToHere",
           "when": "resourceExtname =~ /^\\.(rs|py|pyi|go|ts|tsx|mts|cts|cpp|cc|cxx|c\\+\\+|h|hpp|hh|hxx)$/",
+          "group": "navigation@90"
+        },
+        {
+          "command": "livewalk.analyzeFunction",
+          "when": "resourceExtname == .rs",
           "group": "navigation@90"
         }
       ],
@@ -133,6 +143,10 @@
         },
         {
           "command": "livewalk.showCallersHere",
+          "when": "editorIsOpen"
+        },
+        {
+          "command": "livewalk.analyzeFunction",
           "when": "editorIsOpen"
         }
       ]

@@ -31,6 +31,7 @@ export function activate(context: vscode.ExtensionContext): void {
     guarded(openGraphHere(context, lcw, uri, "explorer")),
   );
   register("livewalk.revealInGraph", () => guarded(revealInGraph(context, lcw)));
+  register("livewalk.analyzeFunction", () => guarded(revealInGraph(context, lcw, true)));
 
   register("livewalk.showCallers", (target: QueryTarget, symbol: string) => showCallers(lcw, target, symbol));
   register("livewalk.showImpact", (target: QueryTarget, symbol: string) => showImpact(lcw, target, symbol));

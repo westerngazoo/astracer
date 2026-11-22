@@ -152,25 +152,25 @@ npm run media
 npm run package
 ```
 
-Install the result (`apps/vscode/livewalk-0.5.0.vsix`) into Cursor or VS Code:
+Install the result (`apps/vscode/livewalk-0.6.0.vsix`) into Cursor or VS Code:
 
 ```sh
-cursor --install-extension apps/vscode/livewalk-0.5.0.vsix
+cursor --install-extension apps/vscode/livewalk-0.6.0.vsix
 ```
 
 ```sh
-code --install-extension apps/vscode/livewalk-0.5.0.vsix
+code --install-extension apps/vscode/livewalk-0.6.0.vsix
 ```
 
 If the `cursor` or `code` command is not on your PATH, the binaries are inside
 the app bundles:
 
 ```sh
-/Applications/Cursor.app/Contents/Resources/app/bin/cursor --install-extension apps/vscode/livewalk-0.5.0.vsix
+/Applications/Cursor.app/Contents/Resources/app/bin/cursor --install-extension apps/vscode/livewalk-0.6.0.vsix
 ```
 
 ```sh
-"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code" --install-extension apps/vscode/livewalk-0.5.0.vsix
+"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code" --install-extension apps/vscode/livewalk-0.6.0.vsix
 ```
 
 Then reload the window (*Developer: Reload Window*).
@@ -188,6 +188,7 @@ Then make `lcw` reachable: put `target/release` on your PATH, or set
 | **Livewalk: Show Flow to Here** | Shortest call path from an entry point to the function under the cursor (`lcw flow`), as a quick pick; picking a hop jumps to it. Also in the editor context menu for every supported source file. |
 | **Livewalk: Show Callers of Function at Cursor** | Direct callers with every call site (`lcw callers`); picking one jumps to the call. |
 | **Livewalk: Toggle Caller CodeLens** | Turns `livewalk.codeLens` on or off. |
+| **Livewalk: Analyze Function (flow diagram)** | The control-flow diagram of the function under the cursor (Rust): branches, loops, early returns and `?`, over the graph. Also in the editor context menu for `.rs` files, and as ◇ on the node card. |
 | **Livewalk: Run Advice** | `lcw advise` findings for the active file's project in the Problems view (see *Advice*). |
 | **Livewalk: Show Advice** | Every finding of the project, ranked, as a quick pick; picking one jumps to it. |
 | **Livewalk: Clear Advice** | Removes the advice diagnostics. |
@@ -196,6 +197,17 @@ With CodeLens on, every function gets `N callers · impact` above it (one
 `lcw symbols` call per file, about 40 ms on a cached 1300-function repo).
 *callers* opens the callers quick pick; *impact* lists the transitive callers
 and entry points within `livewalk.impactDepth` hops (`lcw impact`).
+
+## Flow diagram of a function
+
+**Livewalk: Analyze Function** (or ◇ on the node card) draws the function's
+control flow over the canvas (`lcw cfg`, ADR 0002): `if` / `match` / `let … else`
+as branches with true / false / pattern arrows, loop heads with their back
+edges, `break` / `continue`, `return`, `?` (an error arrow to the end) and the
+panic family. Clicking a box moves the editor to its lines and lists the
+repository functions it calls; clicking one selects it. Esc closes the
+diagram. Rust only for now; closures, `async` blocks and macros other than the
+panic family are opaque.
 
 ## Languages
 

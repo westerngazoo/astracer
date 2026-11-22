@@ -31,6 +31,8 @@
         s && typeof s.name === "string" && typeof s.line === "number"
           ? { name: s.name, containers: Array.isArray(s.containers) ? s.containers : [], line: s.line }
           : null,
+      // Analyze Function: also open the flow diagram.
+      cfg: f.cfg === true,
     };
   }
 

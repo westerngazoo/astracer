@@ -14,15 +14,18 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
 
+use lcw_core::{CfgEdgeKind, CfgNodeKind, ControlFlowView};
 use lcw_core::{
     CodeGraph, Diagnostic, EdgeKind, GroupBox, NodeId, NodeKind, SourceSnippet, Suggestion, Summary,
 };
+use lcw_desktop_api::ControlFlowArgs;
 use lcw_query::{
     branches, call_tree, connection, edge_kind_str, entry_points, file_module, focus_target,
     kind_str, node_card, node_named, outline, primary_entry, public_api, reach_count, run_roots,
     ApiKind, CallRef, CallTreeNode, CallTreeOptions, Connection, Direction, EntryKind, NodeCard,
     Outline, OutlineNode, PublicApi, RootKind,
 };
+use lcw_render::cfg_layout::{layout_cfg, CfgLayout, BOX_H, BOX_W};
 use lcw_render::interact;
 use lcw_render::web::WebViewer;
 use lcw_render::{
@@ -570,6 +573,10 @@ struct Nav {
     /// The public API shown in the Explorer's API view (a function-less
     /// crate root the editor focused), if any.
     api: RwSignal<Option<ApiView>>,
+    /// The control-flow diagram overlay (ADR 0002).
+    cfg: RwSignal<CfgPane>,
+    /// The language the graph was analyzed in (`None`: semantic / config).
+    language: RwSignal<Option<String>>,
 }
 
 impl Nav {
@@ -593,6 +600,8 @@ impl Nav {
             source_changed: RwSignal::new(false),
             explorer_tab: RwSignal::new(ExplorerTab::Run),
             api: RwSignal::new(None),
+            cfg: RwSignal::new(CfgPane::Closed),
+            language: RwSignal::new(None),
         }
     }
 
@@ -613,7 +622,63 @@ impl Nav {
         self.cursor.set(None);
         self.source_changed.set(false);
         self.api.set(None);
+        self.cfg.set(CfgPane::Closed);
     }
+}
+
+/// The control-flow overlay's state.
+#[derive(Clone, Debug, PartialEq)]
+enum CfgPane {
+    Closed,
+    /// Waiting for the diagram of this function.
+    Loading(String),
+    Ready(Box<CfgShown>),
+    Failed(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct CfgShown {
+    view: ControlFlowView,
+    layout: CfgLayout,
+    /// The function's file (as the graph names it), for jumps to a box's lines.
+    file: String,
+    /// The box whose calls are listed under the diagram.
+    selected: Option<u32>,
+}
+
+/// Ask the host for the control-flow diagram of the function on `card` and
+/// show it in the overlay (ADR 0002).
+fn open_cfg(nav: Nav, card: &NodeCard) {
+    let name = card.qualified_name.clone();
+    let file = card.file.clone();
+    nav.cfg.set(CfgPane::Loading(name.clone()));
+    let args = ControlFlowArgs {
+        path: nav.repo_root.get_untracked(),
+        symbol: name.clone(),
+        language: nav.language.get_untracked(),
+    };
+    spawn_local(async move {
+        let result = transport::active().control_flow(args).await;
+        // A newer request (or Close) wins over a late answer.
+        if nav
+            .cfg
+            .with_untracked(|c| *c != CfgPane::Loading(name.clone()))
+        {
+            return;
+        }
+        nav.cfg.set(match result {
+            Ok(view) => {
+                let layout = layout_cfg(&view);
+                CfgPane::Ready(Box::new(CfgShown {
+                    view,
+                    layout,
+                    file,
+                    selected: None,
+                }))
+            }
+            Err(e) => CfgPane::Failed(e),
+        });
+    });
 }
 
 /// A module's public API as the Explorer lists it (see [`public_api`]).
@@ -1183,6 +1248,7 @@ pub fn App() -> impl IntoView {
             error.set(None);
             load.set(LoadState::Running(Running::start(cache)));
             nav.reset();
+            nav.language.set(lang.clone());
             status.set(
                 if hosted {
                     if cache {
@@ -1634,6 +1700,7 @@ pub fn App() -> impl IntoView {
                         title="Overview — click or drag to recenter"
                     ></canvas>
                     <LoadOverlay load=load repo=path on_retry=on_retry />
+                    <CfgOverlay nav=nav state=state_handle actions=actions />
                 </div>
                 {(!compact_layout()).then(|| view! {
                     <div class="splitter split-side" role="separator" aria-label="Resize detail panel"></div>
@@ -1658,6 +1725,231 @@ pub fn App() -> impl IntoView {
             </footer>
         </div>
     }
+}
+
+/// Cut a box's text to what fits its width (monospace).
+fn fit_text(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let mut cut: String = s.chars().take(max.saturating_sub(1)).collect();
+    cut.push('…');
+    cut
+}
+
+/// The control-flow diagram of one function (ADR 0002), over the canvas.
+/// Clicking a box moves the editor to its lines and lists its calls below;
+/// clicking a call selects that function. Esc or ✕ closes it.
+#[component]
+fn CfgOverlay(nav: Nav, state: StateHandle, actions: ActionsHandle) -> impl IntoView {
+    let panel = NodeRef::<leptos::html::Div>::new();
+    // Focus the overlay when it opens, so Esc closes it.
+    Effect::new(move |_| {
+        if nav.cfg.with(|c| *c != CfgPane::Closed) {
+            if let Some(el) = panel.get() {
+                let _ = el.focus();
+            }
+        }
+    });
+    let close = move || nav.cfg.set(CfgPane::Closed);
+    let on_key = move |ev: web_sys::KeyboardEvent| {
+        if ev.key() == "Escape" {
+            close();
+        }
+    };
+    let body = move || match nav.cfg.get() {
+        CfgPane::Closed => ().into_any(),
+        CfgPane::Loading(name) => view! {
+            <p class="hint">{format!("Building the control-flow diagram of {name}…")}</p>
+        }
+        .into_any(),
+        CfgPane::Failed(e) => view! { <p class="hint warn">{e}</p> }.into_any(),
+        CfgPane::Ready(shown) => cfg_view(nav, state, actions, *shown),
+    };
+    let title = move || match nav.cfg.get() {
+        CfgPane::Ready(s) => {
+            let t = if s.view.truncated {
+                " (cut at 200 boxes)"
+            } else {
+                ""
+            };
+            format!("Flow of {} · {}{t}", s.view.function, s.view.at)
+        }
+        CfgPane::Loading(n) => format!("Flow of {n}"),
+        _ => "Flow".to_string(),
+    };
+    view! {
+        <div
+            class="cfg-overlay"
+            node_ref=panel
+            tabindex="0"
+            style:display=move || if nav.cfg.with(|c| *c == CfgPane::Closed) { "none" } else { "flex" }
+            on:keydown=on_key
+        >
+            <div class="cfg-head">
+                <span class="cfg-title">{title}</span>
+                <button class="small" on:click=move |_| close() title="Close (Esc)">"✕"</button>
+            </div>
+            <div class="cfg-body">{body}</div>
+        </div>
+    }
+}
+
+fn cfg_kind_class(kind: CfgNodeKind) -> &'static str {
+    match kind {
+        CfgNodeKind::Entry => "cfg-box entry",
+        CfgNodeKind::Exit => "cfg-box exit",
+        CfgNodeKind::Block => "cfg-box block",
+        CfgNodeKind::Branch => "cfg-box branch",
+        CfgNodeKind::Loop => "cfg-box loop",
+        CfgNodeKind::Return => "cfg-box return",
+        CfgNodeKind::Panic => "cfg-box panic",
+    }
+}
+
+fn cfg_edge_class(kind: CfgEdgeKind, back: bool) -> &'static str {
+    match (kind, back) {
+        (CfgEdgeKind::True, _) => "cfg-edge true",
+        (CfgEdgeKind::False, _) => "cfg-edge false",
+        (CfgEdgeKind::Error, _) => "cfg-edge error",
+        (CfgEdgeKind::Break, _) => "cfg-edge break",
+        (CfgEdgeKind::Continue, _) | (_, true) => "cfg-edge back",
+        _ => "cfg-edge",
+    }
+}
+
+/// The diagram itself plus the selected box's calls.
+fn cfg_view(nav: Nav, state: StateHandle, actions: ActionsHandle, shown: CfgShown) -> AnyView {
+    let CfgShown {
+        view: cf,
+        layout,
+        file,
+        selected,
+    } = shown;
+    let routes: Vec<AnyView> = layout
+        .routes
+        .iter()
+        .map(|r| {
+            let label = r.label.clone().map(|l| {
+                view! {
+                    <text class="cfg-edge-label" x=r.label_at.0 y=r.label_at.1>{fit_text(&l, 18)}</text>
+                }
+            });
+            view! {
+                <path class=cfg_edge_class(r.kind, r.back) d=r.d.clone() fill="none" marker-end="url(#cfg-arrow)" />
+                {label}
+            }
+            .into_any()
+        })
+        .collect();
+    let boxes: Vec<AnyView> = cf
+        .nodes
+        .iter()
+        .filter_map(|n| layout.boxes.get(n.id as usize).map(|p| (n, *p)))
+        .map(|(n, p)| {
+            let [start, end] = n.lines;
+            let main = match n.kind {
+                CfgNodeKind::Entry => "start".to_string(),
+                CfgNodeKind::Exit => "end".to_string(),
+                CfgNodeKind::Return => format!("return {}", n.label),
+                _ => n.label.clone(),
+            };
+            let lines = if start == end {
+                format!("L{start}")
+            } else {
+                format!("L{start}-{end}")
+            };
+            let meta = if n.calls.is_empty() {
+                lines
+            } else {
+                format!("{lines} · {}", n.calls.join(", "))
+            };
+            let id = n.id;
+            let file = file.clone();
+            let qn = cf.function.clone();
+            let class = if selected == Some(id) {
+                format!("{} selected", cfg_kind_class(n.kind))
+            } else {
+                cfg_kind_class(n.kind).to_string()
+            };
+            let on_click = move |_| {
+                transport::sync_editor(
+                    file.clone(),
+                    start,
+                    end,
+                    nav.repo_root.get_untracked(),
+                    qn.clone(),
+                    false,
+                );
+                nav.cfg.update(|c| {
+                    if let CfgPane::Ready(s) = c {
+                        s.selected = Some(id);
+                    }
+                });
+            };
+            let tip = format!(
+                "{} ({})",
+                n.label,
+                if n.calls.is_empty() {
+                    "no calls".to_string()
+                } else {
+                    n.calls.join(", ")
+                }
+            );
+            view! {
+                <g class=class transform=format!("translate({},{})", p.x, p.y) on:click=on_click>
+                    <rect width=BOX_W height=BOX_H rx="7" />
+                    <text class="cfg-main" x="10" y="19">{fit_text(&main, 34)}</text>
+                    <text class="cfg-meta" x="10" y="37">{fit_text(&meta, 38)}</text>
+                    <title>{tip}</title>
+                </g>
+            }
+            .into_any()
+        })
+        .collect();
+    // The selected box's calls that are functions of this repository.
+    let calls = selected
+        .and_then(|id| cf.nodes.iter().find(|n| n.id == id))
+        .map(|n| {
+            if n.callees.is_empty() {
+                return view! { <p class="hint">"This box calls no function of this repository."</p> }.into_any();
+            }
+            let go = actions.with_value(|a| a.go.clone());
+            let chips: Vec<AnyView> = n
+                .callees
+                .iter()
+                .map(|c| {
+                    let qn = c.qualified_name.clone();
+                    let go = go.clone();
+                    let short = qn.rsplit("::").take(2).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("::");
+                    let on_click = move |_| {
+                        let idx = state.with_value(|s| {
+                            s.borrow().graph.as_ref().and_then(|g| g.node_by_qualified(&qn)).map(|id| id.0 as usize)
+                        });
+                        if let Some(idx) = idx {
+                            nav.cfg.set(CfgPane::Closed);
+                            go(idx, true);
+                        }
+                    };
+                    view! { <button class="small" title=c.at.clone() on:click=on_click>{short}</button> }.into_any()
+                })
+                .collect();
+            view! { <div class="cfg-calls"><span>"Calls:"</span>{chips}</div> }.into_any()
+        })
+        .unwrap_or_else(|| view! { <p class="hint">"Click a box to show its lines in the editor and the functions it calls."</p> }.into_any());
+    view! {
+        <svg class="cfg-svg" width=layout.width height=layout.height viewBox=format!("0 0 {} {}", layout.width, layout.height)>
+            <defs>
+                <marker id="cfg-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                    <path d="M 0 0 L 10 5 L 0 10 z" class="cfg-arrow" />
+                </marker>
+            </defs>
+            {routes}
+            {boxes}
+        </svg>
+        {calls}
+    }
+    .into_any()
 }
 
 /// Inside VS Code the editor already shows and follows the code, so the panel
@@ -1750,6 +2042,11 @@ fn apply_focus(
         Some(line) => format!("Showing {name} — {short}:{line}"),
         None => format!("Showing {name} — first function in {short}"),
     });
+    if req.cfg {
+        if let Some(card) = nav.card.get_untracked() {
+            open_cfg(nav, &card);
+        }
+    }
 }
 
 /// Node positions of the overlay's little animated graph (in a 160×84 box)
@@ -2609,11 +2906,19 @@ fn DetailPane(nav: Nav, actions: ActionsHandle) -> impl IntoView {
                 }
             });
 
+            let cfg_button = (!card.file.is_empty()).then(|| {
+                let card = card.clone();
+                view! {
+                    <button class="small" on:click=move |_| open_cfg(nav, &card) title="Control-flow diagram of this function: branches, loops, early exits">"◇"</button>
+                }
+            });
+
             view! {
                 <div class="card detail">
                     <div class="detail-head">
                         <h3>"Node"</h3>
                         <div class="actions">
+                            {cfg_button}
                             {reveal}
                             <button class="small" on:click=move |_| back() disabled=move || nav.history.with(|h| h.is_empty()) title="Back to the previous node">"◀"</button>
                             <button class="small" on:click=move |_| locate() title="Center the view on this node">"⌖"</button>

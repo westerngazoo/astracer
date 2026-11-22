@@ -20,7 +20,8 @@ export type Method =
   | "readSourceSnippet"
   | "explainFunction"
   | "pickRepoFolder"
-  | "reveal";
+  | "reveal"
+  | "controlFlow";
 
 export const METHODS: readonly Method[] = [
   "analyze",
@@ -29,6 +30,7 @@ export const METHODS: readonly Method[] = [
   "explainFunction",
   "pickRepoFolder",
   "reveal",
+  "controlFlow",
 ];
 
 export interface RequestMessage {
@@ -59,6 +61,8 @@ export interface FocusMessage {
   /** 1-based cursor line; absent to select the file's first function. */
   line?: number;
   symbol?: FocusSymbol;
+  /** Also open the function's control-flow diagram (Analyze Function). */
+  cfg?: boolean;
 }
 
 export type ExtensionMessage =
@@ -71,7 +75,12 @@ export type ExtensionMessage =
 export const CANCELLED = "cancelled";
 
 /** A `focus` message; `line` is 1-based and dropped unless a positive integer. */
-export function focusMessage(file: string, line?: number, symbol?: FocusSymbol): FocusMessage {
+export function focusMessage(
+  file: string,
+  line?: number,
+  symbol?: FocusSymbol,
+  cfg = false,
+): FocusMessage {
   if (!file) {
     throw new Error("focus needs a file");
   }
@@ -81,6 +90,9 @@ export function focusMessage(file: string, line?: number, symbol?: FocusSymbol):
       : { type: "focus", file };
   if (symbol?.name) {
     msg.symbol = { name: symbol.name, containers: symbol.containers ?? [], line: symbol.line };
+  }
+  if (cfg) {
+    msg.cfg = true;
   }
   return msg;
 }
@@ -276,6 +288,40 @@ export function analyzeArgs(p: AnalyzeParams, workspaceRoot: string): string[] {
   }
   args.push("--", path);
   return args;
+}
+
+/**
+ * `lcw cfg` arguments for a `controlFlow` request: the diagram of the function
+ * `symbol` (exact qualified name) in the repository `path` (ADR 0002).
+ */
+export function cfgArgs(p: { path?: unknown; symbol?: unknown; language?: unknown }, workspaceRoot: string): string[] {
+  const path = (typeof p.path === "string" ? p.path.trim() : "") || workspaceRoot;
+  const symbol = typeof p.symbol === "string" ? p.symbol.trim() : "";
+  if (!path || !symbol) {
+    throw new Error("controlFlow needs a repository path and a function name");
+  }
+  const args = ["cfg", "--json", "--path", path];
+  if (typeof p.language === "string" && p.language.trim()) {
+    args.push("--language", p.language.trim());
+  }
+  args.push("--", symbol);
+  return args;
+}
+
+/** The user-facing message in an `lcw … --json` error answer (`{"error", "message"}`), if any. */
+export function lcwErrorMessage(stdout: string): string | undefined {
+  try {
+    const v = JSON.parse(stdout) as { error?: unknown; message?: unknown; query?: unknown };
+    if (typeof v.message === "string" && v.message) {
+      return v.message;
+    }
+    if (typeof v.error === "string") {
+      return typeof v.query === "string" ? `${v.error}: ${v.query}` : v.error;
+    }
+  } catch {
+    // not JSON
+  }
+  return undefined;
 }
 
 /** `lcw languages` arguments for a `discoverLanguages` request. */

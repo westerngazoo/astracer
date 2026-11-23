@@ -236,6 +236,51 @@
         background: rgba(76, 140, 242, 0.55);
       }
 
+      /* Row splitters: the graph's height and, in VS Code, the Explorer /
+         node-card boundary. The graph's only shows in the stacked layout. */
+      .hsplit {
+        flex-shrink: 0;
+        height: 7px;
+        margin: -3px 0;
+        position: relative;
+        z-index: 3;
+        cursor: row-resize;
+        touch-action: none;
+        background: transparent;
+        transition: background 0.12s ease;
+      }
+
+      .hsplit::after {
+        content: "";
+        position: absolute;
+        left: 0;
+        right: 0;
+        top: 50%;
+        height: 1px;
+        transform: translateY(-50%);
+        background: var(--border);
+        pointer-events: none;
+      }
+
+      .hsplit:hover,
+      .body.panel-resizing .hsplit.active {
+        background: rgba(76, 140, 242, 0.12);
+      }
+
+      .hsplit:hover::after,
+      .body.panel-resizing .hsplit.active::after {
+        background: rgba(76, 140, 242, 0.55);
+      }
+
+      .body.panel-resizing.rows {
+        cursor: row-resize;
+      }
+
+      .split-stage,
+      .split-dock:has(+ .node-dock:empty) {
+        display: none;
+      }
+
       .explorer {
         width: var(--explorer-w);
         flex-shrink: 0;
@@ -554,6 +599,12 @@
 
       .node-dock:empty {
         display: none;
+      }
+
+      .dock-sized .node-dock {
+        height: var(--dock-h);
+        max-height: none;
+        flex-shrink: 0;
       }
 
       /* The editor shows the code: keep Explain, drop the source lines. */
@@ -1737,9 +1788,23 @@
 
         .stage {
           order: -1;
-          flex: 0 0 46vh;
-          min-height: 240px;
-          border-bottom: 1px solid var(--border);
+          flex: 0 0 var(--stage-h, 46vh);
+          min-height: 160px;
+        }
+
+        .split-stage {
+          display: block;
+          order: -1;
+          height: 11px;
+          margin: 0;
+        }
+
+        .split-stage::after {
+          height: 3px;
+          left: calc(50% - 18px);
+          right: calc(50% - 18px);
+          border-radius: 2px;
+          background: var(--muted, #6b7280);
         }
 
         .explorer,
@@ -1754,7 +1819,13 @@
         .explorer,
         .left-col .explorer {
           flex: 0 0 auto;
-          height: 60vh;
+          height: var(--explorer-h, 60vh);
+        }
+
+        /* Stacked, the dock follows the Explorer at its natural height; the
+           splitter between them sizes the Explorer. */
+        .dock-sized .node-dock {
+          height: auto;
         }
 
         .node-dock {
@@ -1808,9 +1879,36 @@
           document.documentElement.style.setProperty(name, px + "px");
         }
 
+        // Row sizes (px) are only applied once the user has dragged them;
+        // until then the CSS defaults (46vh / 60vh / 55%) hold.
+        var LS_STAGE = "livewalk-panel-stage-h";
+        var LS_EXH = "livewalk-panel-explorer-h";
+        var LS_DOCK = "livewalk-panel-dock-h";
+        var MIN_ROW = 120;
+
+        function maxRow() {
+          return Math.max(MIN_ROW, window.innerHeight * 0.9);
+        }
+
+        function loadRow(key, name) {
+          var raw = localStorage.getItem(key);
+          var n = raw ? parseFloat(raw) : NaN;
+          if (!Number.isFinite(n)) return false;
+          setVar(name, clamp(n, MIN_ROW, maxRow()));
+          return true;
+        }
+
         function loadSaved() {
           setVar("--explorer-w", read(LS_EX, DEF_EX, MIN_EX, MAX_EX));
           setVar("--side-w", read(LS_SIDE, DEF_SIDE, MIN_SIDE, MAX_SIDE));
+          loadRow(LS_STAGE, "--stage-h");
+          loadRow(LS_EXH, "--explorer-h");
+          var raw = localStorage.getItem(LS_DOCK);
+          var dock = raw ? parseFloat(raw) : NaN;
+          if (Number.isFinite(dock)) {
+            setVar("--dock-h", Math.max(60, dock));
+            document.documentElement.classList.add("dock-sized");
+          }
         }
 
         function notifyLayout() {
@@ -1858,6 +1956,90 @@
           });
         }
 
+        function stacked() {
+          return window.matchMedia("(max-width: 760px)").matches;
+        }
+
+        // A row splitter: `target(stacked)` picks what it sizes, as
+        // { el, name, key, grows, lo, hi }: `grows` is +1 when dragging down
+        // makes `el` taller (it is above the splitter), -1 when it is below.
+        function startRowDrag(splitter, target) {
+          splitter.addEventListener("pointerdown", function (ev) {
+            var t = target(stacked());
+            var body = document.querySelector(".body");
+            if (!t || !t.el || !body) return;
+            ev.preventDefault();
+            splitter.setPointerCapture(ev.pointerId);
+            var startY = ev.clientY;
+            var startH = t.el.getBoundingClientRect().height;
+            var last = startH;
+            body.classList.add("panel-resizing", "rows");
+            splitter.classList.add("active");
+            setVar(t.name, startH);
+            if (t.onStart) t.onStart();
+
+            function onMove(ev) {
+              last = clamp(startH + t.grows * (ev.clientY - startY), t.lo, t.hi());
+              setVar(t.name, last);
+              notifyLayout();
+            }
+
+            function onUp() {
+              splitter.removeEventListener("pointermove", onMove);
+              splitter.removeEventListener("pointerup", onUp);
+              splitter.removeEventListener("pointercancel", onUp);
+              body.classList.remove("panel-resizing", "rows");
+              splitter.classList.remove("active");
+              localStorage.setItem(t.key, String(Math.round(last)));
+              notifyLayout();
+            }
+
+            splitter.addEventListener("pointermove", onMove);
+            splitter.addEventListener("pointerup", onUp);
+            splitter.addEventListener("pointercancel", onUp);
+          });
+        }
+
+        function stageTarget() {
+          return {
+            el: document.querySelector(".stage"),
+            name: "--stage-h",
+            key: LS_STAGE,
+            grows: 1,
+            lo: 160,
+            hi: maxRow,
+          };
+        }
+
+        // Stacked, the Explorer above the splitter grows; side by side, the
+        // node card below it does (the Explorer takes the rest).
+        function dockTarget(isStacked) {
+          if (isStacked) {
+            return {
+              el: document.querySelector(".left-col .explorer"),
+              name: "--explorer-h",
+              key: LS_EXH,
+              grows: 1,
+              lo: MIN_ROW,
+              hi: maxRow,
+            };
+          }
+          var col = document.querySelector(".left-col");
+          return {
+            el: document.querySelector(".node-dock"),
+            name: "--dock-h",
+            key: LS_DOCK,
+            grows: -1,
+            lo: 60,
+            hi: function () {
+              return Math.max(60, (col ? col.clientHeight : window.innerHeight) - 140);
+            },
+            onStart: function () {
+              document.documentElement.classList.add("dock-sized");
+            },
+          };
+        }
+
         // The compact layout (VS Code) has no side column, so each splitter
         // is wired on its own once it exists.
         function wireSplitters() {
@@ -1870,6 +2052,16 @@
           if (side && !side.dataset.wired) {
             side.dataset.wired = "1";
             startDrag(side, "side");
+          }
+          var stage = document.querySelector(".split-stage");
+          var dock = document.querySelector(".split-dock");
+          if (stage && !stage.dataset.wired) {
+            stage.dataset.wired = "1";
+            startRowDrag(stage, stageTarget);
+          }
+          if (dock && !dock.dataset.wired) {
+            dock.dataset.wired = "1";
+            startRowDrag(dock, dockTarget);
           }
           return !!ex && (!!side || !!document.querySelector(".body.compact"));
         }

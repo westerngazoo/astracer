@@ -1644,6 +1644,7 @@ pub fn App() -> impl IntoView {
                                 nav=nav
                                 actions=actions
                             />
+                            <div class="hsplit split-dock" role="separator" aria-orientation="horizontal" aria-label="Resize node card"></div>
                             <div class="node-dock">
                                 <DetailPane nav=nav actions=actions />
                             </div>
@@ -1702,6 +1703,7 @@ pub fn App() -> impl IntoView {
                     <LoadOverlay load=load repo=path on_retry=on_retry />
                     <CfgOverlay nav=nav state=state_handle actions=actions />
                 </div>
+                <div class="hsplit split-stage" role="separator" aria-orientation="horizontal" aria-label="Resize graph"></div>
                 {(!compact_layout()).then(|| view! {
                     <div class="splitter split-side" role="separator" aria-label="Resize detail panel"></div>
                     <aside class="side">

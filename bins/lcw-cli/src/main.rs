@@ -928,7 +928,13 @@ fn run_shot(args: ShotArgs, log_override: Option<&str>) -> Result<()> {
                 };
 
                 let anchor = path.first().copied();
-                let (nodes, edges) = lcw_render::highlight(&scene, Some(target_idx), anchor, &path);
+                let (nodes, edges) = lcw_render::highlight(
+                    &scene,
+                    Some(target_idx),
+                    anchor,
+                    &path,
+                    lcw_render::Incident::Both,
+                );
                 scene.nodes = nodes;
                 scene.edges = edges;
 

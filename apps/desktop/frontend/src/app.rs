@@ -30,7 +30,7 @@ use lcw_render::interact;
 use lcw_render::web::WebViewer;
 use lcw_render::{
     apply_filter, build_scene_with, compute_matches, draw_groups, filter_is_active, group_color,
-    group_labels, highlight, select_labels, BundleOptions, FilterStyle, LabelOptions, MinimapView,
+    group_labels, highlight, select_labels, Incident, BundleOptions, FilterStyle, LabelOptions, MinimapView,
     SceneData, SceneOptions,
 };
 use leptos::html::Canvas;
@@ -107,6 +107,8 @@ struct RenderState {
     selected: Option<usize>,
     anchor: Option<usize>,
     path: Vec<usize>,
+    /// Which of the selection's edges light up (the toolbar's in/out toggle).
+    incident: Incident,
     /// Where the current press landed: what a click picks, and what the drag
     /// threshold is measured from.
     press: Option<(f64, f64)>,
@@ -142,7 +144,13 @@ impl RenderState {
             scene = apply_filter(&scene, &matched, FilterStyle::default());
         }
         if self.selected.is_some() || !self.path.is_empty() {
-            let (nodes, edges) = highlight(&scene, self.selected, self.anchor, &self.path);
+            let (nodes, edges) = highlight(
+                &scene,
+                self.selected,
+                self.anchor,
+                &self.path,
+                self.incident,
+            );
             scene.nodes = nodes;
             scene.edges = edges;
         }
@@ -1462,6 +1470,36 @@ pub fn App() -> impl IntoView {
         }
     };
 
+    // Which of the selected node's edges light up: callers, callees or both.
+    let incident = RwSignal::new(Incident::Both);
+    let set_incident = {
+        let state = state.clone();
+        move |mode: Incident| {
+            incident.set(mode);
+            state.borrow_mut().incident = mode;
+            rebuild_and_refresh(&state, labels);
+        }
+    };
+    let incident_button = move |mode: Incident, text: &'static str, title: &'static str| {
+        let set = set_incident.clone();
+        let class = match mode {
+            Incident::In => "seg in",
+            Incident::Out => "seg out",
+            Incident::Both => "seg both",
+        };
+        view! {
+            <button
+                class=class
+                class:active=move || incident.get() == mode
+                aria-pressed=move || (incident.get() == mode).to_string()
+                title=title
+                on:click=move |_| set(mode)
+            >
+                {text}
+            </button>
+        }
+    };
+
     // Toggle the crate boxes (rebuilds the scene; positions stay grouped).
     let on_boxes = {
         let state = state.clone();
@@ -1622,6 +1660,11 @@ pub fn App() -> impl IntoView {
                     />
                     "crates"
                 </label>
+                <div class="segmented" role="group" aria-label="Edges of the selected node">
+                    {incident_button(Incident::In, "in", "Light up who calls the selected node")}
+                    {incident_button(Incident::Out, "out", "Light up what the selected node calls")}
+                    {incident_button(Incident::Both, "both", "Light up callers (green) and callees (blue)")}
+                </div>
             </header>
 
             {move || {

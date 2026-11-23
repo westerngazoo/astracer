@@ -52,8 +52,10 @@
 
       .toolbar {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
         gap: 10px;
+        row-gap: 8px;
         padding: 10px 14px;
         background: var(--panel);
         border-bottom: 1px solid var(--border);
@@ -183,6 +185,42 @@
         padding: 3px 8px;
         font-size: 12px;
         border-radius: 6px;
+      }
+
+      /* The selected node's edges: in / out / both (colours as in
+         lcw_render::highlight::{IN_EDGE, OUT_EDGE}). */
+      .segmented {
+        display: inline-flex;
+        border: 1px solid var(--border);
+        border-radius: 7px;
+        overflow: hidden;
+        flex-shrink: 0;
+      }
+
+      .segmented .seg {
+        padding: 3px 9px;
+        font-size: 12px;
+        border: none;
+        border-radius: 0;
+        background: transparent;
+        color: var(--muted);
+      }
+
+      .segmented .seg + .seg {
+        border-left: 1px solid var(--border);
+      }
+
+      .segmented .seg.active {
+        color: var(--text, #e6edf3);
+        background: rgba(255, 255, 255, 0.08);
+      }
+
+      .segmented .seg.in.active {
+        color: rgb(107, 219, 133);
+      }
+
+      .segmented .seg.out.active {
+        color: rgb(115, 173, 255);
       }
 
       /* ---- three columns: explorer | stage | side ------------------------ */

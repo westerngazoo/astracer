@@ -5,8 +5,9 @@
 //! Boxes get a rank from the longest forward path from the entry (back edges
 //! and `continue`s, which point up, do not count) and sit centred in rows by
 //! rank, the exit last. Forward arrows are curves from a box's bottom to the
-//! next box's top; arrows back up to a loop head run in their own lane on the
-//! right, so they never cross the boxes.
+//! next box's top when nothing is in the way; the rest (long jumps, arrows
+//! back up to a loop head) run through the gaps between rows and a lane
+//! beside them, so no arrow crosses a box.
 
 use lcw_core::{CfgEdgeKind, ControlFlowView};
 
@@ -15,8 +16,10 @@ pub const BOX_H: f32 = 48.0;
 const GAP_X: f32 = 36.0;
 const GAP_Y: f32 = 38.0;
 const MARGIN: f32 = 24.0;
-/// Width of one back-edge lane right of the rows.
+/// Width of one lane beside the rows.
 const LANE: f32 = 14.0;
+/// Radius of a lane arrow's corners.
+const CORNER: f32 = 6.0;
 
 /// One box's place: top-left corner.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -130,49 +133,88 @@ pub fn layout_cfg(cf: &ControlFlowView) -> CfgLayout {
         }
     }
 
-    let mut routes = Vec::new();
-    let mut lanes = 0usize;
-    let lane_base = MARGIN + widest;
+    // A forward arrow to the next row, or one whose straight curve clears
+    // every row it passes, is drawn as that curve. Any other arrow would
+    // cross boxes, so it leaves through the gap below its source, runs down
+    // (forward) or up (back) a lane beside the rows and enters the gap above
+    // its target: gaps and lanes hold no boxes. Forward lanes are on the
+    // left, one per target (arrows to the same box, usually the exit, merge
+    // like a bus); back lanes are on the right, one per arrow.
+    let mut left_lanes: Vec<u32> = Vec::new();
+    let mut plan = Vec::new();
     for e in &cf.edges {
         if !valid(e.from) || !valid(e.to) {
             continue;
         }
         let (a, b) = (boxes[e.from as usize], boxes[e.to as usize]);
-        let label = edge_text(e.kind, e.label.as_deref());
-        if is_back(e.kind) || b.rank <= a.rank {
-            lanes += 1;
-            let lane_x = lane_base + lanes as f32 * LANE;
-            let (y1, y2) = (a.y + BOX_H / 2.0, b.y + BOX_H / 2.0);
-            let d = format!(
-                "M {:.1} {y1:.1} L {lane_x:.1} {y1:.1} L {lane_x:.1} {y2:.1} L {:.1} {y2:.1}",
-                a.x + BOX_W,
-                b.x + BOX_W
-            );
-            routes.push(Route {
-                from: e.from,
-                to: e.to,
-                kind: e.kind,
-                label,
-                d,
-                label_at: (lane_x + 4.0, (y1 + y2) / 2.0),
-                back: true,
-            });
+        let back = is_back(e.kind) || b.rank <= a.rank;
+        let path = if back {
+            Path::Back
+        } else if straight_is_clear(&boxes, a, b) {
+            Path::Curve
         } else {
-            let (x1, y1) = (a.x + BOX_W / 2.0, a.y + BOX_H);
-            let (x2, y2) = (b.x + BOX_W / 2.0, b.y);
-            let mid = (y1 + y2) / 2.0;
-            let d =
-                format!("M {x1:.1} {y1:.1} C {x1:.1} {mid:.1}, {x2:.1} {mid:.1}, {x2:.1} {y2:.1}");
-            routes.push(Route {
-                from: e.from,
-                to: e.to,
-                kind: e.kind,
-                label,
-                d,
-                label_at: ((x1 + x2) / 2.0 + 4.0, y1 + 14.0),
-                back: false,
-            });
-        }
+            let k = match left_lanes.iter().position(|&t| t == e.to) {
+                Some(k) => k,
+                None => {
+                    left_lanes.push(e.to);
+                    left_lanes.len() - 1
+                }
+            };
+            Path::Left(k)
+        };
+        plan.push((e, path));
+    }
+    // Shift every box right to make room for the left lanes.
+    let dx = if left_lanes.is_empty() {
+        0.0
+    } else {
+        (left_lanes.len() + 1) as f32 * LANE
+    };
+    for b in &mut boxes {
+        b.x += dx;
+    }
+
+    let mut routes = Vec::new();
+    let mut lanes = 0usize;
+    let lane_base = MARGIN + dx + widest;
+    for (e, path) in plan {
+        let (a, b) = (boxes[e.from as usize], boxes[e.to as usize]);
+        let label = edge_text(e.kind, e.label.as_deref());
+        let (x1, y1) = (a.x + BOX_W / 2.0, a.y + BOX_H);
+        let (x2, y2) = (b.x + BOX_W / 2.0, b.y);
+        let (d, label_at) = match path {
+            Path::Curve => {
+                let mid = (y1 + y2) / 2.0;
+                (
+                    format!(
+                        "M {x1:.1} {y1:.1} C {x1:.1} {mid:.1}, {x2:.1} {mid:.1}, {x2:.1} {y2:.1}"
+                    ),
+                    ((x1 + x2) / 2.0 + 4.0, y1 + 14.0),
+                )
+            }
+            Path::Left(k) => {
+                let lane_x = MARGIN + dx - (k + 1) as f32 * LANE;
+                // On the run to the lane, clear of a curve's label below
+                // the same box.
+                let gy1 = y1 + GAP_Y / 2.0;
+                (lane_path(a, b, lane_x), ((x1 + lane_x) / 2.0, gy1 - 4.0))
+            }
+            Path::Back => {
+                lanes += 1;
+                let lane_x = lane_base + lanes as f32 * LANE;
+                let mid = (a.y + b.y + BOX_H) / 2.0;
+                (lane_path(a, b, lane_x), (lane_x + 4.0, mid))
+            }
+        };
+        routes.push(Route {
+            from: e.from,
+            to: e.to,
+            kind: e.kind,
+            label,
+            d,
+            label_at,
+            back: path == Path::Back,
+        });
     }
     let width = lane_base + lanes as f32 * LANE + MARGIN + if lanes > 0 { 60.0 } else { 0.0 };
     let height = MARGIN * 2.0 + ranks as f32 * (BOX_H + GAP_Y) - GAP_Y;
@@ -182,6 +224,88 @@ pub fn layout_cfg(cf: &ControlFlowView) -> CfgLayout {
         width,
         height: height.max(BOX_H + MARGIN * 2.0),
     }
+}
+
+/// How one arrow is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Path {
+    /// A curve from the source's bottom to the target's top.
+    Curve,
+    /// Down the `k`-th lane left of the rows.
+    Left(usize),
+    /// Up a lane right of the rows.
+    Back,
+}
+
+/// Whether the curve from `a`'s bottom to `b`'s top (`b` below `a`) misses
+/// every box in the rows between them. The curve stays between the two
+/// centres horizontally, so a box clear of that span (plus the arrow's
+/// stroke) is clear of the curve.
+fn straight_is_clear(boxes: &[Placed], a: Placed, b: Placed) -> bool {
+    let (c1, c2) = (a.x + BOX_W / 2.0, b.x + BOX_W / 2.0);
+    let (lo, hi) = (c1.min(c2) - 2.0, c1.max(c2) + 2.0);
+    boxes
+        .iter()
+        .filter(|p| p.rank > a.rank && p.rank < b.rank)
+        .all(|p| p.x + BOX_W < lo || p.x > hi)
+}
+
+/// An arrow from `a`'s bottom through the gap below it, along the lane at
+/// `lane_x`, through the gap above `b` and into `b`'s top, with rounded
+/// corners. Every horizontal run is in a gap between rows and the vertical
+/// run is outside them, so it never crosses a box.
+fn lane_path(a: Placed, b: Placed, lane_x: f32) -> String {
+    let (x1, x2) = (a.x + BOX_W / 2.0, b.x + BOX_W / 2.0);
+    let gy1 = a.y + BOX_H + GAP_Y / 2.0;
+    let gy2 = b.y - GAP_Y / 2.0;
+    rounded(&[
+        (x1, a.y + BOX_H),
+        (x1, gy1),
+        (lane_x, gy1),
+        (lane_x, gy2),
+        (x2, gy2),
+        (x2, b.y),
+    ])
+}
+
+/// An SVG path through `pts` (axis-aligned runs) whose corners are rounded
+/// with a quadratic curve of radius up to [`CORNER`].
+fn rounded(pts: &[(f32, f32)]) -> String {
+    let Some(&(x0, y0)) = pts.first() else {
+        return String::new();
+    };
+    let mut d = format!("M {x0:.1} {y0:.1}");
+    for w in pts.windows(3) {
+        let (p, c, n) = (w[0], w[1], w[2]);
+        let r_in = CORNER.min(dist(p, c) / 2.0);
+        let r_out = CORNER.min(dist(c, n) / 2.0);
+        let a = toward(c, p, r_in);
+        let b = toward(c, n, r_out);
+        d.push_str(&format!(
+            " L {:.1} {:.1} Q {:.1} {:.1}, {:.1} {:.1}",
+            a.0, a.1, c.0, c.1, b.0, b.1
+        ));
+    }
+    if let Some(&(xn, yn)) = pts.last() {
+        d.push_str(&format!(" L {xn:.1} {yn:.1}"));
+    }
+    d
+}
+
+fn dist(a: (f32, f32), b: (f32, f32)) -> f32 {
+    ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt()
+}
+
+/// The point `r` from `from` toward `to`.
+fn toward(from: (f32, f32), to: (f32, f32), r: f32) -> (f32, f32) {
+    let l = dist(from, to);
+    if l == 0.0 {
+        return from;
+    }
+    (
+        from.0 + (to.0 - from.0) * r / l,
+        from.1 + (to.1 - from.1) * r / l,
+    )
 }
 
 #[cfg(test)]
@@ -219,7 +343,77 @@ mod tests {
     }
 
     use CfgEdgeKind::*;
-    use CfgNodeKind::{Block, Branch, Entry, Exit, Loop};
+    use CfgNodeKind::{Block, Branch, Entry, Exit, Loop, Return};
+
+    /// Points along an SVG path made of `M`, `L`, `Q` and `C` commands.
+    fn samples(d: &str) -> Vec<(f32, f32)> {
+        let t: Vec<String> = d
+            .replace(',', " ")
+            .split_whitespace()
+            .map(String::from)
+            .collect();
+        let num = |i: usize| t[i].parse::<f32>().unwrap();
+        let (mut i, mut cur, mut out) = (0, (0.0f32, 0.0f32), Vec::new());
+        while i < t.len() {
+            if t[i] == "M" {
+                cur = (num(i + 1), num(i + 2));
+                i += 3;
+                continue;
+            }
+            let pts: Vec<(f32, f32)> = match t[i].as_str() {
+                "L" => vec![(num(i + 1), num(i + 2))],
+                "Q" => vec![(num(i + 1), num(i + 2)), (num(i + 3), num(i + 4))],
+                "C" => vec![
+                    (num(i + 1), num(i + 2)),
+                    (num(i + 3), num(i + 4)),
+                    (num(i + 5), num(i + 6)),
+                ],
+                c => panic!("unexpected path command {c} in {d}"),
+            };
+            i += 1 + pts.len() * 2;
+            let mut ctrl = vec![cur];
+            ctrl.extend(pts.iter().copied());
+            // De Casteljau: a line is a degree-1 curve.
+            for s in 0..=20 {
+                let u = s as f32 / 20.0;
+                let mut c = ctrl.clone();
+                while c.len() > 1 {
+                    c = c
+                        .windows(2)
+                        .map(|w| {
+                            (
+                                w[0].0 + (w[1].0 - w[0].0) * u,
+                                w[0].1 + (w[1].1 - w[0].1) * u,
+                            )
+                        })
+                        .collect();
+                }
+                out.push(c[0]);
+            }
+            cur = *pts.last().unwrap();
+        }
+        out
+    }
+
+    /// Every arrow stays out of every box (touching a box's edge, where an
+    /// arrow starts or ends, is fine).
+    fn assert_no_arrow_crosses_a_box(l: &CfgLayout) {
+        for r in &l.routes {
+            for (x, y) in samples(&r.d) {
+                for (i, b) in l.boxes.iter().enumerate() {
+                    let inside = x > b.x + 1.0
+                        && x < b.x + BOX_W - 1.0
+                        && y > b.y + 1.0
+                        && y < b.y + BOX_H - 1.0;
+                    assert!(
+                        !inside,
+                        "{}->{} crosses box {i} at ({x}, {y}): {}",
+                        r.from, r.to, r.d
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_chain_stacks_with_the_exit_last() {
@@ -304,5 +498,131 @@ mod tests {
             .iter()
             .any(|r| r.label.as_deref() == Some("Some(x)")));
         assert!(l.routes.iter().any(|r| r.label.as_deref() == Some("?")));
+    }
+
+    #[test]
+    fn an_early_return_jumps_around_the_rows_below_it() {
+        // entry -> if(2) -true-> return(3) -> exit; -false-> 4 -> 5 -> 6 -> exit
+        let l = layout_cfg(&view(
+            &[Entry, Exit, Branch, Return, Block, Block, Block],
+            &[
+                (0, 2, Next),
+                (2, 3, True),
+                (2, 4, False),
+                (3, 1, Next),
+                (4, 5, Next),
+                (5, 6, Next),
+                (6, 1, Next),
+            ],
+        ));
+        assert_no_arrow_crosses_a_box(&l);
+        let jump = l.routes.iter().find(|r| (r.from, r.to) == (3, 1)).unwrap();
+        assert!(!jump.back, "a long forward jump is not a back edge");
+        let leftmost_box = l.boxes.iter().map(|b| b.x).fold(f32::MAX, f32::min);
+        assert!(
+            samples(&jump.d).iter().any(|p| p.0 < leftmost_box),
+            "it runs in a lane left of the boxes: {}",
+            jump.d
+        );
+    }
+
+    #[test]
+    fn back_edges_leave_below_and_miss_their_neighbours() {
+        // loop(2) -true-> if(3) -true-> 4 -back-> 2; -false-> 5 -back-> 2;
+        // loop -false-> exit. 4 sits left of 5 in its row.
+        let l = layout_cfg(&view(
+            &[Entry, Exit, Loop, Branch, Block, Block],
+            &[
+                (0, 2, Next),
+                (2, 3, True),
+                (3, 4, True),
+                (3, 5, False),
+                (4, 2, Back),
+                (5, 2, Back),
+                (2, 1, False),
+            ],
+        ));
+        assert!(l.boxes[4].x < l.boxes[5].x);
+        assert_no_arrow_crosses_a_box(&l);
+    }
+
+    #[test]
+    fn jumps_to_the_same_box_share_one_lane() {
+        // Two `?`s and the normal path all reach the exit from far above it.
+        let l = layout_cfg(&view(
+            &[Entry, Exit, Block, Block, Block, Block],
+            &[
+                (0, 2, Next),
+                (2, 1, Error),
+                (2, 3, Next),
+                (3, 1, Error),
+                (3, 4, Next),
+                (4, 5, Next),
+                (5, 1, Next),
+            ],
+        ));
+        assert_no_arrow_crosses_a_box(&l);
+        let lane_x = |from: u32| {
+            let r = l
+                .routes
+                .iter()
+                .find(|r| (r.from, r.to) == (from, 1))
+                .unwrap();
+            samples(&r.d).iter().map(|p| p.0).fold(f32::MAX, f32::min)
+        };
+        assert_eq!(lane_x(2), lane_x(3));
+        assert_eq!(
+            l.boxes[0].x,
+            MARGIN + 2.0 * LANE,
+            "room for exactly one lane"
+        );
+    }
+
+    #[test]
+    fn a_jump_with_a_clear_way_stays_a_straight_curve() {
+        // match(2) arms to 3, 4 and straight to 5; 3 and 4 also go to 5.
+        // The arm to 5 passes between 3 and 4.
+        let l = layout_cfg(&view(
+            &[Entry, Exit, Branch, Block, Block, Block],
+            &[
+                (0, 2, Next),
+                (2, 3, Arm),
+                (2, 4, Arm),
+                (2, 5, Arm),
+                (3, 5, Next),
+                (4, 5, Next),
+                (5, 1, Next),
+            ],
+        ));
+        assert_eq!((l.boxes[2].rank, l.boxes[5].rank), (1, 3));
+        let r = l.routes.iter().find(|r| (r.from, r.to) == (2, 5)).unwrap();
+        assert!(r.d.contains(" C ") && !r.d.contains(" Q "), "{}", r.d);
+        assert_eq!(
+            l.boxes[0].x,
+            MARGIN + (l.width - 2.0 * MARGIN - BOX_W) / 2.0
+        );
+        assert_no_arrow_crosses_a_box(&l);
+    }
+
+    #[test]
+    fn labels_of_two_arrows_from_one_box_do_not_overlap() {
+        // if(2) -true-> 3 -> 4 -> exit; -false-> 4, past 3 (so in a lane).
+        let l = layout_cfg(&view(
+            &[Entry, Exit, Branch, Block, Block],
+            &[
+                (0, 2, Next),
+                (2, 3, True),
+                (2, 4, False),
+                (3, 4, Next),
+                (4, 1, Next),
+            ],
+        ));
+        assert_no_arrow_crosses_a_box(&l);
+        let at = |k| l.routes.iter().find(|r| r.kind == k).unwrap().label_at;
+        let (t, f) = (at(True), at(False));
+        assert!(
+            (t.0 - f.0).abs() > 40.0 || (t.1 - f.1).abs() > 12.0,
+            "true at {t:?}, false at {f:?}"
+        );
     }
 }

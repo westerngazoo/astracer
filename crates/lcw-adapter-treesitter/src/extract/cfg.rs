@@ -154,8 +154,12 @@ impl<'a> Builder<'a> {
     }
 
     /// A new box fed by the current predecessors, which it replaces. `None`
-    /// once the diagram is full.
+    /// when no path reaches it (code after `return` / `break`) or once the
+    /// diagram is full.
     fn add(&mut self, kind: K, label: &str, start: u32, end: u32) -> Option<u32> {
+        if self.preds.is_empty() {
+            return None;
+        }
         if self.nodes.len() >= MAX_CFG_NODES {
             self.truncated = true;
             return None;
@@ -174,6 +178,20 @@ impl<'a> Builder<'a> {
         self.preds = vec![Pending::next(id)];
         self.open = None;
         Some(id)
+    }
+
+    /// An error edge from box `from` to the exit when `part` holds a `?`.
+    fn try_exit(&mut self, from: u32, part: Option<TsNode>) -> bool {
+        let tries = part.is_some_and(has_try);
+        if tries {
+            self.edges.push(CfgEdge {
+                from,
+                to: EXIT,
+                kind: E::Error,
+                label: None,
+            });
+        }
+        tries
     }
 
     fn block(&mut self, block: TsNode) {
@@ -206,11 +224,9 @@ impl<'a> Builder<'a> {
             "match_expression" => self.match_expr(e),
             "loop_expression" | "while_expression" | "for_expression" => self.loop_expr(e),
             "return_expression" => {
-                let value = e
-                    .named_child(0)
-                    .map(|v| node_text(v, self.text))
-                    .unwrap_or_default();
-                if let Some(id) = self.add(K::Return, &value, first_line(e), last_line(e)) {
+                let value = e.named_child(0);
+                let text = value.map(|v| node_text(v, self.text)).unwrap_or_default();
+                if let Some(id) = self.add(K::Return, &text, first_line(e), last_line(e)) {
                     self.preds = Vec::new();
                     self.edges.push(CfgEdge {
                         from: id,
@@ -218,6 +234,7 @@ impl<'a> Builder<'a> {
                         kind: E::Next,
                         label: None,
                     });
+                    self.try_exit(id, value);
                 }
                 self.preds.clear();
             }
@@ -269,13 +286,7 @@ impl<'a> Builder<'a> {
                 id
             }
         };
-        if has_try(s) {
-            self.edges.push(CfgEdge {
-                from: id,
-                to: EXIT,
-                kind: E::Error,
-                label: None,
-            });
+        if self.try_exit(id, Some(s)) {
             self.open = None;
         }
     }
@@ -295,6 +306,7 @@ impl<'a> Builder<'a> {
             let Some(b) = self.add(K::Branch, &label, first_line(s), first_line(alt)) else {
                 return;
             };
+            self.try_exit(b, value);
             self.preds = vec![Pending::with(b, E::False)];
             self.block(alt);
             self.preds = vec![Pending::with(b, E::True)];
@@ -317,6 +329,7 @@ impl<'a> Builder<'a> {
         let Some(b) = self.add(K::Branch, &label, first_line(e), end) else {
             return;
         };
+        self.try_exit(b, cond);
         self.preds = vec![Pending::with(b, E::True)];
         if let Some(then) = e.child_by_field_name("consequence") {
             self.block(then);
@@ -349,6 +362,7 @@ impl<'a> Builder<'a> {
         let Some(b) = self.add(K::Branch, &label, first_line(e), end) else {
             return;
         };
+        self.try_exit(b, value);
         let mut out = Vec::new();
         let arms: Vec<TsNode> = e
             .child_by_field_name("body")
@@ -413,6 +427,7 @@ impl<'a> Builder<'a> {
         let Some(head) = self.add(K::Loop, &head_label, first_line(e), end) else {
             return;
         };
+        self.try_exit(head, header);
         let plain = e.kind() == "loop_expression";
         self.loops.push(LoopCtx {
             head,
@@ -738,6 +753,43 @@ mod tests {
         ] {
             assert!(has(&cf, e), "{e} missing in {:#?}", shape(&cf));
         }
+    }
+
+    #[test]
+    fn a_question_mark_in_a_header_adds_an_error_exit() {
+        let src = "fn f(p: P) -> Result<u8, E> {\n    if check()? {\n        a();\n    }\n    match parse()? {\n        _ => b(),\n    }\n    for e in read_dir(p)? {\n        c(e);\n    }\n    while next()? {\n        d();\n    }\n    let Some(v) = get()? else {\n        return Ok(0);\n    };\n    return conv(v)?;\n}\n";
+        let cf = cfg(src, "f");
+        for e in [
+            "Branch@2 -Error-> Exit@18",
+            "Branch@5 -Error-> Exit@18",
+            "Loop@8 -Error-> Exit@18",
+            "Loop@11 -Error-> Exit@18",
+            "Branch@14 -Error-> Exit@18",
+            "Return@17 -Error-> Exit@18",
+        ] {
+            assert!(has(&cf, e), "{e} missing in {:#?}", shape(&cf));
+        }
+    }
+
+    #[test]
+    fn a_header_without_a_question_mark_has_no_error_exit() {
+        let src = "fn f(x: bool) {\n    if x {\n        a(|| y()?);\n    }\n}\n";
+        let cf = cfg(src, "f");
+        assert!(
+            cf.edges.iter().all(|e| e.kind != E::Error),
+            "{:#?}",
+            shape(&cf)
+        );
+    }
+
+    #[test]
+    fn flow_after_a_return_draws_no_box() {
+        let src = "fn f() -> u8 {\n    return 1;\n    if x() {\n        a();\n    }\n    loop {}\n    return 2;\n}\n";
+        let cf = cfg(src, "f");
+        assert_eq!(
+            shape(&cf),
+            vec!["Entry@1 -Next-> Return@2", "Return@2 -Next-> Exit@8"]
+        );
     }
 
     #[test]

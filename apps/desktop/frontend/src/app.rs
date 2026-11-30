@@ -583,6 +583,9 @@ struct Nav {
     api: RwSignal<Option<ApiView>>,
     /// The control-flow diagram overlay (ADR 0002).
     cfg: RwSignal<CfgPane>,
+    /// Diagrams left by following a call inside the overlay, newest last:
+    /// "← back" reopens them.
+    cfg_back: RwSignal<Vec<CfgTarget>>,
     /// The language the graph was analyzed in (`None`: semantic / config).
     language: RwSignal<Option<String>>,
 }
@@ -609,6 +612,7 @@ impl Nav {
             explorer_tab: RwSignal::new(ExplorerTab::Run),
             api: RwSignal::new(None),
             cfg: RwSignal::new(CfgPane::Closed),
+            cfg_back: RwSignal::new(Vec::new()),
             language: RwSignal::new(None),
         }
     }
@@ -631,6 +635,7 @@ impl Nav {
         self.source_changed.set(false);
         self.api.set(None);
         self.cfg.set(CfgPane::Closed);
+        self.cfg_back.set(Vec::new());
     }
 }
 
@@ -654,11 +659,31 @@ struct CfgShown {
     selected: Option<u32>,
 }
 
+/// A function whose diagram the overlay can show.
+#[derive(Clone, Debug, PartialEq)]
+struct CfgTarget {
+    /// Qualified name, as the graph and `lcw cfg` know it.
+    name: String,
+    /// Its file, as the graph names it.
+    file: String,
+}
+
 /// Ask the host for the control-flow diagram of the function on `card` and
-/// show it in the overlay (ADR 0002).
+/// show it in the overlay (ADR 0002), starting a fresh "← back" trail.
 fn open_cfg(nav: Nav, card: &NodeCard) {
-    let name = card.qualified_name.clone();
-    let file = card.file.clone();
+    nav.cfg_back.set(Vec::new());
+    show_cfg(
+        nav,
+        CfgTarget {
+            name: card.qualified_name.clone(),
+            file: card.file.clone(),
+        },
+    );
+}
+
+/// Load `target`'s diagram into the overlay; the back trail is the caller's.
+fn show_cfg(nav: Nav, target: CfgTarget) {
+    let CfgTarget { name, file } = target;
     nav.cfg.set(CfgPane::Loading(name.clone()));
     let args = ControlFlowArgs {
         path: nav.repo_root.get_untracked(),
@@ -1784,7 +1809,9 @@ fn fit_text(s: &str, max: usize) -> String {
 
 /// The control-flow diagram of one function (ADR 0002), over the canvas.
 /// Clicking a box moves the editor to its lines and lists its calls below;
-/// clicking a call selects that function. Esc or ✕ closes it.
+/// clicking a call opens that function's diagram and definition ("← back"
+/// returns). "Graph" selects the shown function in the graph; Esc or ✕
+/// closes the overlay.
 #[component]
 fn CfgOverlay(nav: Nav, state: StateHandle, actions: ActionsHandle) -> impl IntoView {
     let panel = NodeRef::<leptos::html::Div>::new();
@@ -1796,7 +1823,42 @@ fn CfgOverlay(nav: Nav, state: StateHandle, actions: ActionsHandle) -> impl Into
             }
         }
     });
-    let close = move || nav.cfg.set(CfgPane::Closed);
+    let close = move || {
+        nav.cfg.set(CfgPane::Closed);
+        nav.cfg_back.set(Vec::new());
+    };
+    let back = move || {
+        let prev = nav.cfg_back.try_update(|b| b.pop()).flatten();
+        if let Some(prev) = prev {
+            show_cfg(nav, prev);
+        }
+    };
+    let back_label = move || {
+        nav.cfg_back.with(|b| {
+            b.last()
+                .map(|t| format!("← {}", short_name(&t.name)))
+                .unwrap_or_default()
+        })
+    };
+    // Close the overlay and select the shown function in the graph.
+    let to_graph = move || {
+        let name = match nav.cfg.get_untracked() {
+            CfgPane::Ready(s) => s.view.function,
+            CfgPane::Loading(n) => n,
+            _ => return,
+        };
+        let idx = state.with_value(|s| {
+            s.borrow()
+                .graph
+                .as_ref()
+                .and_then(|g| g.node_by_qualified(&name))
+                .map(|id| id.0 as usize)
+        });
+        close();
+        if let Some(idx) = idx {
+            actions.with_value(|a| (a.go)(idx, true));
+        }
+    };
     let on_key = move |ev: web_sys::KeyboardEvent| {
         if ev.key() == "Escape" {
             close();
@@ -1809,7 +1871,7 @@ fn CfgOverlay(nav: Nav, state: StateHandle, actions: ActionsHandle) -> impl Into
         }
         .into_any(),
         CfgPane::Failed(e) => view! { <p class="hint warn">{e}</p> }.into_any(),
-        CfgPane::Ready(shown) => cfg_view(nav, state, actions, *shown),
+        CfgPane::Ready(shown) => cfg_view(nav, state, *shown),
     };
     let title = move || match nav.cfg.get() {
         CfgPane::Ready(s) => {
@@ -1832,7 +1894,16 @@ fn CfgOverlay(nav: Nav, state: StateHandle, actions: ActionsHandle) -> impl Into
             on:keydown=on_key
         >
             <div class="cfg-head">
+                <button
+                    class="small cfg-back"
+                    style:display=move || if nav.cfg_back.with(Vec::is_empty) { "none" } else { "inline-block" }
+                    on:click=move |_| back()
+                    title="Back to the previous diagram"
+                >
+                    {back_label}
+                </button>
                 <span class="cfg-title">{title}</span>
+                <button class="small" on:click=move |_| to_graph() title="Close and select this function in the graph">"Graph"</button>
                 <button class="small" on:click=move |_| close() title="Close (Esc)">"✕"</button>
             </div>
             <div class="cfg-body">{body}</div>
@@ -1863,8 +1934,46 @@ fn cfg_edge_class(kind: CfgEdgeKind, back: bool) -> &'static str {
     }
 }
 
+/// The last two segments of a qualified name (`Type::method`).
+fn short_name(qn: &str) -> String {
+    let mut parts: Vec<&str> = qn.rsplit("::").take(2).collect();
+    parts.reverse();
+    parts.join("::")
+}
+
+/// Follow a call from the diagram of `here` into `callee`: show the
+/// callee's diagram (with `here` on the back trail) and its definition in
+/// the editor, like a "go to definition".
+fn follow_call(nav: Nav, state: StateHandle, here: CfgTarget, callee: &str) {
+    let card = state.with_value(|s| {
+        let s = s.borrow();
+        let g = s.graph.as_ref()?;
+        node_card(g, g.node_by_qualified(callee)?)
+    });
+    let Some(card) = card else {
+        return;
+    };
+    nav.cfg_back.update(|b| b.push(here));
+    let root = nav.repo_root.get_untracked();
+    let (file, line, end) = (card.file.clone(), card.line, card.end_line);
+    let qn = card.qualified_name.clone();
+    if transport::can_reveal() {
+        spawn_local(async move {
+            // Best effort: the diagram still opens when the editor cannot.
+            let _ = transport::reveal_in_editor(file, line, end, root, qn).await;
+        });
+    }
+    show_cfg(
+        nav,
+        CfgTarget {
+            name: card.qualified_name,
+            file: card.file,
+        },
+    );
+}
+
 /// The diagram itself plus the selected box's calls.
-fn cfg_view(nav: Nav, state: StateHandle, actions: ActionsHandle, shown: CfgShown) -> AnyView {
+fn cfg_view(nav: Nav, state: StateHandle, shown: CfgShown) -> AnyView {
     let CfgShown {
         view: cf,
         layout,
@@ -1960,23 +2069,18 @@ fn cfg_view(nav: Nav, state: StateHandle, actions: ActionsHandle, shown: CfgShow
             if n.callees.is_empty() {
                 return view! { <p class="hint">"This box calls no function of this repository."</p> }.into_any();
             }
-            let go = actions.with_value(|a| a.go.clone());
+            let here = CfgTarget {
+                name: cf.function.clone(),
+                file: file.clone(),
+            };
             let chips: Vec<AnyView> = n
                 .callees
                 .iter()
                 .map(|c| {
                     let qn = c.qualified_name.clone();
-                    let go = go.clone();
-                    let short = qn.rsplit("::").take(2).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("::");
-                    let on_click = move |_| {
-                        let idx = state.with_value(|s| {
-                            s.borrow().graph.as_ref().and_then(|g| g.node_by_qualified(&qn)).map(|id| id.0 as usize)
-                        });
-                        if let Some(idx) = idx {
-                            nav.cfg.set(CfgPane::Closed);
-                            go(idx, true);
-                        }
-                    };
+                    let here = here.clone();
+                    let short = short_name(&qn);
+                    let on_click = move |_| follow_call(nav, state, here.clone(), &qn);
                     view! { <button class="small" title=c.at.clone() on:click=on_click>{short}</button> }.into_any()
                 })
                 .collect();

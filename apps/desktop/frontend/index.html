@@ -497,9 +497,22 @@
       }
 
       .cfg-title {
+        flex: 1;
+        min-width: 0;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
+      }
+
+      .cfg-head button {
+        flex-shrink: 0;
+        white-space: nowrap;
+      }
+
+      .cfg-head .cfg-back {
+        max-width: 40%;
+        overflow: hidden;
+        text-overflow: ellipsis;
       }
 
       .cfg-body {

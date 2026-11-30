@@ -23,13 +23,13 @@ pub enum Incident {
 /// Colour of a lit incoming edge (a caller's call).
 pub const IN_EDGE: [f32; 4] = [0.42, 0.86, 0.52, 0.9];
 /// Colour of a lit outgoing edge (a call the selection makes).
-pub const OUT_EDGE: [f32; 4] = [0.45, 0.68, 1.0, 0.9];
+pub const OUT_EDGE: [f32; 4] = [1.0, 0.42, 0.42, 0.9];
 
 /// Produce recolored node instances and edge vertices that focus a selection
 /// and/or a traced `path` (pick ids == node indices): bright selection, orange
 /// flow anchor, blue path nodes, amber path edges, and everything else
 /// dimmed. With no path, the selection's edges picked by `incident` light up
-/// (incoming green, outgoing blue) and the nodes at their other end stay
+/// (incoming green, outgoing red) and the nodes at their other end stay
 /// bright; a path ignores `incident`.
 pub fn highlight(
     scene: &SceneData,

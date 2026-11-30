@@ -1663,7 +1663,7 @@ pub fn App() -> impl IntoView {
                 <div class="segmented" role="group" aria-label="Edges of the selected node">
                     {incident_button(Incident::In, "in", "Light up who calls the selected node")}
                     {incident_button(Incident::Out, "out", "Light up what the selected node calls")}
-                    {incident_button(Incident::Both, "both", "Light up callers (green) and callees (blue)")}
+                    {incident_button(Incident::Both, "both", "Light up callers (green) and callees (red)")}
                 </div>
             </header>
 

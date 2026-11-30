@@ -1944,7 +1944,7 @@
           var raw = localStorage.getItem(LS_DOCK);
           var dock = raw ? parseFloat(raw) : NaN;
           if (Number.isFinite(dock)) {
-            setVar("--dock-h", Math.max(60, dock));
+            setVar("--dock-h", clamp(dock, 60, Math.max(60, window.innerHeight - 180)));
             document.documentElement.classList.add("dock-sized");
           }
         }

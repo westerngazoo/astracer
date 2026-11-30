@@ -1896,6 +1896,7 @@ fn cfg_view(nav: Nav, state: StateHandle, actions: ActionsHandle, shown: CfgShow
             let main = match n.kind {
                 CfgNodeKind::Entry => "start".to_string(),
                 CfgNodeKind::Exit => "end".to_string(),
+                CfgNodeKind::Return if n.label.is_empty() => "return".to_string(),
                 CfgNodeKind::Return => format!("return {}", n.label),
                 _ => n.label.clone(),
             };

@@ -30,8 +30,8 @@ use lcw_render::interact;
 use lcw_render::web::WebViewer;
 use lcw_render::{
     apply_filter, build_scene_with, compute_matches, draw_groups, filter_is_active, group_color,
-    group_labels, highlight, select_labels, Incident, BundleOptions, FilterStyle, LabelOptions, MinimapView,
-    SceneData, SceneOptions,
+    group_labels, highlight, select_labels, BundleOptions, FilterStyle, Incident, LabelOptions,
+    MinimapView, SceneData, SceneOptions,
 };
 use leptos::html::Canvas;
 use leptos::prelude::*;

@@ -4,7 +4,9 @@
 
 use std::path::PathBuf;
 
-use lcw_core::{CfgCallee, CfgViewNode, CodeGraph, ControlFlow, ControlFlowView, NodeId, NodeKind};
+use lcw_core::{
+    CfgCallee, CfgNodeKind, CfgViewNode, CodeGraph, ControlFlow, ControlFlowView, NodeId, NodeKind,
+};
 use serde_json::Value;
 
 use crate::json::{at, with_schema};
@@ -75,7 +77,8 @@ pub fn control_flow(repo: &Repo, id: NodeId) -> Result<ControlFlow, CfgError> {
 /// For each box of `cf`, the graph callees of `id` whose call sites fall in
 /// the box's lines, in first-call order. Line-based, so a file edited since
 /// the analysis may attach a call to a neighbouring box; external callees are
-/// left out (there is nowhere to jump).
+/// left out (there is nowhere to jump), and so are the start and end boxes,
+/// whose lines are the signature's and the closing brace's.
 pub fn callees_by_box(g: &CodeGraph, id: NodeId, cf: &ControlFlow) -> Vec<Vec<NodeId>> {
     let mut sites: Vec<(u32, NodeId)> = g
         .edges_out(id)
@@ -87,6 +90,9 @@ pub fn callees_by_box(g: &CodeGraph, id: NodeId, cf: &ControlFlow) -> Vec<Vec<No
         .iter()
         .map(|n| {
             let mut out: Vec<NodeId> = Vec::new();
+            if matches!(n.kind, CfgNodeKind::Entry | CfgNodeKind::Exit) {
+                return out;
+            }
             for &(line, to) in &sites {
                 if (n.start_line..=n.end_line).contains(&line) && !out.contains(&to) {
                     out.push(to);
@@ -139,7 +145,7 @@ pub fn control_flow_json(g: &CodeGraph, id: NodeId, cf: &ControlFlow) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lcw_core::{CfgNode, CfgNodeKind, Edge, EdgeKind, Node, NodeFlags, NodeStats, SourceSpan};
+    use lcw_core::{CfgNode, Edge, EdgeKind, Node, NodeFlags, NodeStats, SourceSpan};
 
     fn def(g: &mut CodeGraph, qn: &str, line: u32) -> NodeId {
         let f = g.intern_file("src/lib.rs");
@@ -156,9 +162,13 @@ mod tests {
     }
 
     fn boxed(id: u32, start: u32, end: u32) -> CfgNode {
+        boxed_as(CfgNodeKind::Block, id, start, end)
+    }
+
+    fn boxed_as(kind: CfgNodeKind, id: u32, start: u32, end: u32) -> CfgNode {
         CfgNode {
             id,
-            kind: CfgNodeKind::Block,
+            kind,
             label: String::new(),
             start_line: start,
             end_line: end,
@@ -201,5 +211,31 @@ mod tests {
         assert_eq!(v["nodes"][3]["lines"], serde_json::json!([6, 8]));
         assert!(v["nodes"][0].get("callees").is_none(), "{v}");
         assert!(v.get("truncated").is_none());
+    }
+
+    #[test]
+    fn a_one_line_function_links_its_calls_to_the_body_box_only() {
+        let mut g = CodeGraph::new();
+        let f = def(&mut g, "crate::f", 1);
+        let load = def(&mut g, "crate::load", 20);
+        let file = g.node(f).span.file();
+        g.add_edge(
+            f,
+            load,
+            Edge::new(EdgeKind::DirectCall, SourceSpan::new(file, 1, 9, 1, 15)),
+        );
+        let cf = ControlFlow {
+            function: "f".into(),
+            start_line: 1,
+            end_line: 1,
+            nodes: vec![
+                boxed_as(CfgNodeKind::Entry, 0, 1, 1),
+                boxed_as(CfgNodeKind::Exit, 1, 1, 1),
+                boxed(2, 1, 1),
+            ],
+            edges: vec![],
+            truncated: false,
+        };
+        assert_eq!(callees_by_box(&g, f, &cf), vec![vec![], vec![], vec![load]]);
     }
 }

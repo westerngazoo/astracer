@@ -21,7 +21,14 @@ import {
   languageForFile,
   pickLanguage,
   stageFraction,
+  queryArgs,
+  VSCODE_LANGUAGE_IDS,
+  cfgArgs,
+  lcwErrorMessage,
+  METHODS,
 } from "../src/protocol";
+import * as fs from "fs";
+import * as path from "path";
 
 test("focus messages carry an absolute file and an optional 1-based line", () => {
   assert.deepEqual(focusMessage("/r/src/a.rs", 12), { type: "focus", file: "/r/src/a.rs", line: 12 });
@@ -219,4 +226,76 @@ test("symbolAt picks the innermost enclosing definition", () => {
   assert.equal(symbolAt(syms, 35), undefined);
   assert.equal(callersTitle(1), "1 caller");
   assert.equal(callersTitle(0), "0 callers");
+});
+
+test("navigation queries carry the project root and the file's language", () => {
+  assert.deepEqual(queryArgs("symbols", { root: "/r", language: "python" }, "/r/app.py"), [
+    "symbols", "--json", "--path", "/r", "--language", "python", "--", "/r/app.py",
+  ]);
+  assert.deepEqual(queryArgs("impact", { root: "/r", language: "go" }, "main.run", ["--depth", "3"]), [
+    "impact", "--json", "--path", "/r", "--language", "go", "--depth", "3", "--", "main.run",
+  ]);
+  // No language known: let lcw read livewalk.toml.
+  assert.deepEqual(queryArgs("flow", { root: "/r" }, "f"), ["flow", "--json", "--path", "/r", "--", "f"]);
+});
+
+test("navigation queries refuse an empty root or target", () => {
+  assert.throws(() => queryArgs("symbols", { root: "" }, "/r/a.rs"), /root and file/);
+  assert.throws(() => queryArgs("callers", { root: "/r" }, ""), /root and symbol/);
+});
+
+test("every file extension lcw parses has a VS Code id, a CodeLens default and the Flow menu", () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "..", "package.json"), "utf8"));
+  const lensDefault: string[] = pkg.contributes.configuration.properties["livewalk.codeLensLanguages"].default;
+  const ids = Object.values(VSCODE_LANGUAGE_IDS).flat();
+  assert.deepEqual([...lensDefault].sort(), [...ids].sort());
+  const flowMenu = pkg.contributes.menus["editor/context"].find(
+    (m: { command: string }) => m.command === "livewalk.showFlowToHere",
+  );
+  const re = new RegExp(/resourceExtname =~ \/(.*)\/$/.exec(flowMenu.when)![1]);
+  const exts = ["rs", "ts", "tsx", "mts", "cts", "py", "pyi", "go", "cpp", "cc", "cxx", "c++", "h", "hpp", "hh", "hxx"];
+  for (const e of exts) {
+    const lang = languageForFile(`a.${e}`);
+    assert.ok(lang && VSCODE_LANGUAGE_IDS[lang], `.${e} maps to a known language`);
+    assert.ok(re.test(`.${e}`), `Flow to Here offered for .${e}`);
+  }
+  for (const e of ["js", "c", "md", "toml"]) {
+    assert.equal(languageForFile(`a.${e}`), undefined);
+    assert.ok(!re.test(`.${e}`), `Flow to Here not offered for .${e}`);
+  }
+  for (const id of ["onLanguage:python", "onLanguage:go", "onLanguage:typescript", "onLanguage:cpp"]) {
+    assert.ok(pkg.activationEvents.includes(id), id);
+  }
+});
+
+test("controlFlow requests run lcw cfg on the exact function in its repository", () => {
+  assert.deepEqual(cfgArgs({ path: "/r", symbol: "crate::f", language: "rust" }, "/w"), [
+    "cfg", "--json", "--path", "/r", "--language", "rust", "--", "crate::f",
+  ]);
+  // No path in the request: the panel's root.
+  assert.deepEqual(cfgArgs({ symbol: "a::b" }, "/w"), ["cfg", "--json", "--path", "/w", "--", "a::b"]);
+  assert.ok(METHODS.includes("controlFlow"));
+});
+
+test("controlFlow requests without a function are rejected", () => {
+  assert.throws(() => cfgArgs({ path: "/r" }, "/w"), /function name/);
+  assert.throws(() => cfgArgs({ path: "/r", symbol: "  " }, "/w"), /function name/);
+  assert.throws(() => cfgArgs({ symbol: "f" }, ""), /repository path/);
+});
+
+test("lcw JSON errors become readable messages", () => {
+  assert.equal(
+    lcwErrorMessage('{"schema":1,"error":"unavailable","message":"not available for python yet"}'),
+    "not available for python yet",
+  );
+  assert.equal(lcwErrorMessage('{"schema":1,"error":"not_found","query":"nope","candidates":[]}'), "not_found: nope");
+  assert.equal(lcwErrorMessage("plain text"), undefined);
+  assert.equal(lcwErrorMessage("{}"), undefined);
+});
+
+test("Analyze Function focus messages ask for the flow diagram", () => {
+  assert.equal(focusMessage("/r/a.rs", 5, undefined, true).cfg, true);
+  assert.equal(focusMessage("/r/a.rs", 5).cfg, undefined);
+  // The webview's FocusRequest decodes `cfg` (serde default false).
+  assert.deepEqual(Object.keys(focusMessage("/f", 3, undefined, true)).sort(), ["cfg", "file", "line", "type"]);
 });

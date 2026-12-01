@@ -6,10 +6,11 @@
 
 mod extract;
 
+pub use extract::cfg::control_flow;
 pub use extract::module_path_from;
 
 use lcw_core::{
-    AdapterError, CodeGraph, FileFragment, LanguageAdapter, ResolveContext, SourceFile,
+    AdapterError, CodeGraph, ControlFlow, FileFragment, LanguageAdapter, ResolveContext, SourceFile,
 };
 
 /// Rust front end backed by tree-sitter.
@@ -61,6 +62,10 @@ impl LanguageAdapter for RustTreeSitterAdapter {
         ctx: &ResolveContext,
     ) -> Result<CodeGraph, AdapterError> {
         Ok(extract::resolve_fragments_with(fragments, ctx))
+    }
+
+    fn control_flow(&self, source: &str, name: &str, near_line: u32) -> Option<ControlFlow> {
+        control_flow(source, name, near_line)
     }
 }
 
@@ -233,6 +238,291 @@ mod tests {
             .expect("Vec::new stays external");
         assert_eq!(g.node(ext).qualified_name, "Vec::new");
         assert_eq!(callees.len(), 3);
+    }
+
+    /// The targets of `from`'s outgoing edges, by qualified name.
+    fn callee_names(g: &CodeGraph, from: &str) -> Vec<String> {
+        let f = g.node_by_qualified(from).expect("caller present");
+        let mut v: Vec<String> = g
+            .neighbors_out(f)
+            .map(|c| g.node(c).qualified_name.clone())
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn turbofish_calls_bind_like_their_plain_path() {
+        // ADR 0001 step 1: generic arguments are not part of the qualifier.
+        let g = parse(
+            r#"
+            struct Multivector<A, T>(A, T);
+            impl<A, T> Multivector<A, T> {
+                fn zero() -> Self { todo!() }
+                fn make() -> Self { todo!() }
+            }
+            fn f() {
+                let _a = Multivector::<u8, f64>::zero();
+                let _b = Multivector::<Vec<u8>, std::vec::Vec<f64>>::make();
+            }
+            "#,
+        );
+        assert_eq!(
+            callee_names(&g, "crate::f"),
+            vec!["crate::Multivector::make", "crate::Multivector::zero"]
+        );
+    }
+
+    #[test]
+    fn turbofish_on_a_foreign_type_stays_external() {
+        // Stripping `::<u8>` must not drop the qualifier: `Vec` is not ours.
+        let g = parse(
+            r#"
+            struct Mine;
+            impl Mine { fn new() -> Self { Mine } }
+            fn f() { let _v = Vec::<u8>::new(); }
+            "#,
+        );
+        assert_eq!(callee_names(&g, "crate::f"), vec!["Vec::<u8>::new"]);
+    }
+
+    #[test]
+    fn qualified_self_paths_are_not_stripped_into_bare_calls() {
+        // `<T as Trait>::make()` names a trait item on some `T`. Removing the
+        // `<...>` would leave no qualifier and bind any `make` in the repo:
+        // an invented edge. It stays external.
+        let g = parse(
+            r#"
+            struct Other;
+            impl Other { fn make() -> Self { Other } }
+            fn f<T: Default>() { let _x = <T as Default>::default(); let _y = <T>::make(); }
+            "#,
+        );
+        let names = callee_names(&g, "crate::f");
+        assert!(
+            !names.contains(&"crate::Other::make".to_string()),
+            "{names:?}"
+        );
+        assert_eq!(names.len(), 2, "{names:?}");
+    }
+
+    // --- type aliases (ADR 0001 step 2) ---------------------------------------
+
+    const MULTIVECTOR: &str = r#"
+        pub struct Multivector<A, T>(A, T);
+        impl<A, T> Multivector<A, T> {
+            pub fn basis(i: usize) -> Self { todo!() }
+            pub fn norm(&self) -> f64 { 0.0 }
+        }
+    "#;
+
+    #[test]
+    fn alias_qualified_calls_and_receivers_bind_to_the_aliased_type() {
+        let g = parse(&format!(
+            r#"{MULTIVECTOR}
+            pub type Cga3 = Multivector<u8, f64>;
+            pub type Cga<T> = Multivector<u8, T>;
+            fn assoc() {{ let _a = Cga3::basis(1); let _b = Cga::<f32>::basis(2); }}
+            fn method(p: &Cga3) -> f64 {{ p.norm() }}
+            "#
+        ));
+        assert_eq!(
+            callee_names(&g, "crate::assoc"),
+            vec!["crate::Multivector::basis"]
+        );
+        assert_eq!(
+            callee_names(&g, "crate::method"),
+            vec!["crate::Multivector::norm"]
+        );
+    }
+
+    #[test]
+    fn alias_chains_resolve_and_cycles_stay_external() {
+        let g = parse(&format!(
+            r#"{MULTIVECTOR}
+            type Inner = Multivector<u8, f64>;
+            type Outer = Inner;
+            type Loop1 = Loop2;
+            type Loop2 = Loop1;
+            fn chain() {{ Outer::basis(1); }}
+            fn cycle() {{ Loop1::basis(1); }}
+            "#
+        ));
+        assert_eq!(
+            callee_names(&g, "crate::chain"),
+            vec!["crate::Multivector::basis"]
+        );
+        assert_eq!(callee_names(&g, "crate::cycle"), vec!["Loop1::basis"]);
+    }
+
+    #[test]
+    fn an_alias_to_a_foreign_type_stays_external() {
+        let g = parse(
+            r#"
+            struct Mine;
+            impl Mine { fn new() -> Self { Mine } }
+            type Map = std::collections::HashMap<u8, u8>;
+            fn f() { let _m = Map::new(); }
+            "#,
+        );
+        assert_eq!(callee_names(&g, "crate::f"), vec!["Map::new"]);
+    }
+
+    #[test]
+    fn a_real_type_named_like_an_alias_keeps_its_own_methods() {
+        let g = parse(&format!(
+            r#"{MULTIVECTOR}
+            mod other {{ pub type Thing = super::Multivector<u8, f64>; }}
+            struct Thing;
+            impl Thing {{ fn basis(i: usize) -> Self {{ Thing }} }}
+            fn f() {{ Thing::basis(1); }}
+            "#
+        ));
+        assert_eq!(callee_names(&g, "crate::f"), vec!["crate::Thing::basis"]);
+    }
+
+    #[test]
+    fn an_ambiguous_alias_name_binds_nothing() {
+        // Two modules alias `Pt` to different types; a caller in a third
+        // module cannot tell which one it means.
+        let g = parse(
+            r#"
+            pub struct X; impl X { pub fn new() -> Self { X } }
+            pub struct Y; impl Y { pub fn new() -> Self { Y } }
+            mod a { pub type Pt = super::X; }
+            mod b { pub type Pt = super::Y; }
+            mod c { pub fn f() { let _p = Pt::new(); } }
+            "#,
+        );
+        assert_eq!(callee_names(&g, "crate::c::f"), vec!["Pt::new"]);
+    }
+
+    // --- re-exports (ADR 0001 step 3a) ----------------------------------------
+
+    /// `(module, exposed name, absolute target, line)` of every re-export in
+    /// one file, in source order.
+    fn exports_of(path: &str, src: &str) -> Vec<(String, String, String, u32)> {
+        RustTreeSitterAdapter::new()
+            .extract_fragment(&SourceFile::new(path, src))
+            .unwrap()
+            .exports
+            .into_iter()
+            .map(|e| (e.module, e.name, e.target, e.span.start_line))
+            .collect()
+    }
+
+    fn row(m: &str, n: &str, t: &str, line: u32) -> (String, String, String, u32) {
+        (m.into(), n.into(), t.into(), line)
+    }
+
+    #[test]
+    fn pub_use_lists_renames_and_globs_are_recorded() {
+        let got = exports_of(
+            "crates/garust/src/lib.rs",
+            "//! docs\n\
+             pub use garust_core::{Multivector, Scalar as S, pga::{self, Pga3}};\n\
+             pub use garust_physics as physics;\n\
+             pub use garust_anim::*;\n\
+             pub use ::std::fmt;\n\
+             pub use garust_core::define_algebra;\n",
+        );
+        assert_eq!(
+            got,
+            vec![
+                row("garust", "Multivector", "garust_core::Multivector", 2),
+                row("garust", "S", "garust_core::Scalar", 2),
+                row("garust", "pga", "garust_core::pga", 2),
+                row("garust", "Pga3", "garust_core::pga::Pga3", 2),
+                row("garust", "physics", "garust_physics", 3),
+                row("garust", "*", "garust_anim", 4),
+                row("garust", "fmt", "std::fmt", 5),
+                row("garust", "define_algebra", "garust_core::define_algebra", 6),
+            ]
+        );
+    }
+
+    #[test]
+    fn relative_targets_are_made_absolute_against_their_module() {
+        let got = exports_of(
+            "crates/geo/src/lib.rs",
+            "pub use crate::motor::Motor;\n\
+             pub use self::chain::*;\n\
+             pub mod inner {\n\
+                 pub use super::top as alias;\n\
+                 pub use super::super_gone::X;\n\
+             }\n",
+        );
+        assert_eq!(
+            got,
+            vec![
+                row("geo", "Motor", "geo::motor::Motor", 1),
+                row("geo", "*", "geo::chain", 2),
+                row("geo::inner", "alias", "geo::top", 4),
+                row("geo::inner", "X", "geo::super_gone::X", 5),
+            ]
+        );
+    }
+
+    #[test]
+    fn only_fully_public_uses_are_re_exports() {
+        // Private and restricted uses are imports, not part of the public API;
+        // `super` above the crate root names nothing and is dropped.
+        let got = exports_of(
+            "crates/geo/src/lib.rs",
+            "use garust_core::Private;\n\
+             pub(crate) use garust_core::CrateOnly;\n\
+             pub(super) use garust_core::SuperOnly;\n\
+             pub(in crate::a) use garust_core::InPath;\n\
+             pub use super::AboveRoot;\n\
+             fn f() { pub use garust_core::InsideFn; }\n\
+             impl X { }\n",
+        );
+        assert!(got.is_empty(), "{got:?}");
+    }
+
+    #[test]
+    fn a_use_path_naming_a_local_module_is_anchored_in_its_crate() {
+        // Rust 2018 uniform paths: `pub use world::Body;` in `phys`'s lib.rs
+        // names the local module `phys::world` when there is one; a path
+        // whose head is a crate (`other::X`) or nothing known stays as is.
+        let g = RustTreeSitterAdapter::new()
+            .parse(&[
+                SourceFile::new(
+                    "crates/phys/src/lib.rs",
+                    "pub mod world;\npub use world::Body;\npub use other::X;\npub use nowhere::Y;\npub use world::*;",
+                ),
+                SourceFile::new(
+                    "crates/phys/src/world.rs",
+                    "pub struct Body; impl Body { pub fn new() -> Self { Body } }",
+                ),
+                SourceFile::new("crates/other/src/lib.rs", "pub fn f() {}"),
+                // A local submodule named like a crate: the crate wins, as
+                // in rustc, where a use path's head is an external crate first.
+                SourceFile::new("crates/phys/src/other.rs", "pub fn g() {}"),
+            ])
+            .unwrap();
+        let targets: Vec<&str> = g.exports().iter().map(|e| e.target.as_str()).collect();
+        assert_eq!(
+            targets,
+            vec!["phys::world::Body", "other::X", "nowhere::Y", "phys::world"]
+        );
+    }
+
+    #[test]
+    fn resolved_graphs_carry_re_exports_with_real_file_ids() {
+        let g = RustTreeSitterAdapter::new()
+            .parse(&[
+                SourceFile::new("crates/core/src/lib.rs", "pub fn one() {}"),
+                SourceFile::new("crates/facade/src/lib.rs", "pub use core_x::one;"),
+            ])
+            .unwrap();
+        let exports = g.exports();
+        assert_eq!(exports.len(), 1);
+        assert_eq!(exports[0].target, "core_x::one");
+        let file = g.file_path(lcw_core::FileId(exports[0].span.file)).unwrap();
+        assert!(file.ends_with("crates/facade/src/lib.rs"), "{file:?}");
+        let back = CodeGraph::from_snapshot(g.snapshot());
+        assert_eq!(back.exports(), exports);
     }
 
     #[test]
@@ -980,6 +1270,34 @@ mod tests {
         }
         pub fn cli_only_helper() {}
     "#;
+
+    #[test]
+    fn an_alias_counts_only_from_a_crate_the_caller_depends_on() {
+        let call = "pub fn go() { let _v = Vga::basis(1); }";
+        // server depends on store: store's alias is seen.
+        let seen = parse_ws(&[
+            ("crates/store/src/lib.rs", MULTIVECTOR),
+            (
+                "crates/store/src/alias.rs",
+                "pub type Vga = crate::Multivector<u8, f64>;",
+            ),
+            ("crates/server/src/lib.rs", call),
+        ]);
+        assert_eq!(
+            internal_targets(&seen, named(&seen, "server::go")),
+            vec!["basis"]
+        );
+        // The same alias declared in cli, which server does not depend on, is not.
+        let unseen = parse_ws(&[
+            ("crates/store/src/lib.rs", MULTIVECTOR),
+            (
+                "crates/cli/src/lib.rs",
+                "pub type Vga = store::Multivector<u8, f64>;",
+            ),
+            ("crates/server/src/lib.rs", call),
+        ]);
+        assert!(internal_targets(&unseen, named(&unseen, "server::go")).is_empty());
+    }
 
     #[test]
     fn calls_never_bind_into_a_crate_the_caller_does_not_depend_on() {

@@ -10,6 +10,7 @@
 //! `R32Uint` target and reading back one texel.
 
 pub mod camera;
+pub mod cfg_layout;
 pub mod filter;
 pub mod flow_view;
 pub mod groups;
@@ -33,7 +34,7 @@ pub use camera::Camera2D;
 pub use filter::{apply_filter, compute_matches, is_active as filter_is_active, FilterStyle};
 pub use flow_view::{build as build_flow_view, FlowGraph, FlowNode, FlowOptions};
 pub use groups::{draw_groups, group_color, group_labels, GroupLabel};
-pub use highlight::highlight;
+pub use highlight::{highlight, Incident};
 pub use labels::{select_labels, LabelOptions, LabelPlacement};
 pub use minimap::{MinimapView, Rect as MinimapRect};
 pub use module_view::{build as build_module_view, ModuleViewOptions};

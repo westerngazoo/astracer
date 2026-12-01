@@ -225,6 +225,97 @@ fn write_outline_node(
 // entries
 // ---------------------------------------------------------------------------
 
+/// Render a function's control flow as a numbered list of boxes, each with
+/// its lines, label, calls and where its arrows go.
+pub fn format_cfg(graph: &CodeGraph, id: NodeId, cf: &lcw_core::ControlFlow) -> String {
+    use lcw_core::{CfgEdgeKind as E, CfgNodeKind as K};
+    let mut out = String::new();
+    let trunc = if cf.truncated {
+        " (cut at 200 boxes)"
+    } else {
+        ""
+    };
+    let _ = writeln!(
+        out,
+        "{}  lines {}-{} · {} boxes{trunc}",
+        graph.node(id).qualified_name,
+        cf.start_line,
+        cf.end_line,
+        cf.nodes.len()
+    );
+    for n in &cf.nodes {
+        let kind = match n.kind {
+            K::Entry => "entry",
+            K::Exit => "exit",
+            K::Block => "block",
+            K::Branch => "branch",
+            K::Loop => "loop",
+            K::Return => "return",
+            K::Panic => "panic",
+        };
+        let lines = if n.start_line == n.end_line {
+            format!("L{}", n.start_line)
+        } else {
+            format!("L{}-{}", n.start_line, n.end_line)
+        };
+        let arrows: Vec<String> = cf
+            .edges
+            .iter()
+            .filter(|e| e.from == n.id)
+            .map(|e| {
+                let k = match e.kind {
+                    E::Next => String::new(),
+                    E::True => "true ".into(),
+                    E::False => "false ".into(),
+                    E::Arm => format!("{} ", e.label.as_deref().unwrap_or("arm")),
+                    E::Back => "back ".into(),
+                    E::Break => "break ".into(),
+                    E::Continue => "continue ".into(),
+                    E::Error => "? ".into(),
+                };
+                format!("{k}#{}", e.to)
+            })
+            .collect();
+        let _ = writeln!(out, "  #{:<3} {kind:<7} {lines:<10} {}", n.id, n.label);
+        if !n.calls.is_empty() {
+            let _ = writeln!(out, "        calls: {}", n.calls.join(", "));
+        }
+        if !arrows.is_empty() {
+            let _ = writeln!(out, "        -> {}", arrows.join(", "));
+        }
+    }
+    out
+}
+
+/// Render a module's public API: one line per name with its kind, where it
+/// lives, how many functions are behind it and the `pub use` that exposes it.
+pub fn format_api(graph: &CodeGraph, api: &lcw_query::PublicApi, limit: usize) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "{}: {} public names", api.module, api.items.len());
+    for i in api.items.iter().take(limit) {
+        let fns = match i.kind {
+            lcw_query::ApiKind::Item => String::new(),
+            _ => format!(" ({} fn)", i.functions),
+        };
+        let via = i
+            .via
+            .and_then(|s| graph.file_path(s.file()).map(|p| (p, s.start_line)))
+            .map(|(p, l)| format!("   via {}:{l}", display_path(p)))
+            .unwrap_or_default();
+        let _ = writeln!(
+            out,
+            "  {:<8} {:<24} {}{fns}{via}",
+            i.kind.as_str(),
+            i.name,
+            i.path
+        );
+    }
+    if api.items.len() > limit {
+        let _ = writeln!(out, "  ... +{} more", api.items.len() - limit);
+    }
+    out
+}
+
 /// Render entry points grouped by kind. `reach[i]`, when present, is the
 /// number of internal functions reachable from `entries[i]`.
 pub fn format_entries(

@@ -94,6 +94,10 @@ enum Command {
     Analyze(AnalyzeArgs),
     /// Explain one symbol: its metrics, callers (inputs) and callees (outputs).
     Explain(ExplainArgs),
+    /// The control flow of one function: where it branches, loops, returns
+    /// early or bails out with `?`, with the calls on each path (a diagram's
+    /// boxes and arrows; Rust only for now).
+    Cfg(CfgArgs),
     /// Trace the shortest call path(s) from an entry point to a target symbol.
     Flow(FlowArgs),
     /// Print the code hierarchy (crate ▸ module ▸ type ▸ function) as a tree.
@@ -104,6 +108,10 @@ enum Command {
     /// The Cargo workspace's crates: size, dependency graph, cross-crate
     /// calls, rebuild blast radius, critical path, crates nothing ships.
     Crates(CratesArgs),
+    /// A module's public API: its own public functions and types plus what
+    /// it re-exports with `pub use`. Where to start in a facade crate whose
+    /// `lib.rs` has no functions. Without a module, lists the modules.
+    Api(ApiArgs),
     /// Ranked improvement findings (P0/P1/P2) with file:line and evidence:
     /// async code blocking on I/O, N+1 loops, I/O hot paths, god types,
     /// oversized files, crate rebuild blast radius, unshipped crates,
@@ -416,6 +424,19 @@ struct SearchArgs {
 }
 
 #[derive(Debug, Args)]
+struct CfgArgs {
+    /// The function: a substring of a qualified name (e.g. `Engine::analyze`).
+    symbol: String,
+
+    #[command(flatten)]
+    repo: RepoArgs,
+
+    /// Emit JSON (boxes, arrows, and each box's callees in the graph).
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Debug, Args)]
 struct ExplainArgs {
     /// Symbol to explain: a substring of a qualified name (e.g. `Engine::analyze`).
     symbol: String,
@@ -601,6 +622,24 @@ struct AdviseArgs {
     json: bool,
 }
 
+#[derive(Debug, Args)]
+struct ApiArgs {
+    /// Module path (`garust_core`, `garust_core::pga`, `crate` for a package
+    /// at the repository root); a crate name's `-` may be written as is.
+    module: Option<String>,
+
+    #[command(flatten)]
+    repo: RepoArgs,
+
+    /// Max names to print.
+    #[arg(long, default_value_t = 60)]
+    limit: usize,
+
+    /// Emit JSON.
+    #[arg(long)]
+    json: bool,
+}
+
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum DimensionArg {
     Perf,
@@ -721,6 +760,8 @@ fn run(cli: Cli) -> Result<()> {
         Command::Outline(args) => run_outline(args, log, out),
         Command::Entries(args) => run_entries(args, log, out),
         Command::Crates(args) => run_crates(args, log, out),
+        Command::Api(args) => run_api(args, log, out),
+        Command::Cfg(args) => run_cfg(args, log, out),
         Command::Advise(args) => run_advise(args, log, out),
         Command::Calls(args) => run_calls(args, log, out),
         Command::Callers(args) => run_callers(args, log, out),
@@ -887,7 +928,13 @@ fn run_shot(args: ShotArgs, log_override: Option<&str>) -> Result<()> {
                 };
 
                 let anchor = path.first().copied();
-                let (nodes, edges) = lcw_render::highlight(&scene, Some(target_idx), anchor, &path);
+                let (nodes, edges) = lcw_render::highlight(
+                    &scene,
+                    Some(target_idx),
+                    anchor,
+                    &path,
+                    lcw_render::Incident::Both,
+                );
                 scene.nodes = nodes;
                 scene.edges = edges;
 
@@ -1065,7 +1112,16 @@ fn run_graph_info(args: GraphArgs, out: Out) -> Result<()> {
         } else {
             None
         };
-        let fresh = exists && store_is_fresh(&path, &cfg, &db_path);
+        // The engine's check first: a store it cannot read (another store
+        // format, a damaged file) or one written by another extractor version
+        // is stale however new its file time is. Then the file times,
+        // which also cover `livewalk.toml`.
+        let fresh = exists
+            && matches!(
+                lcw_engine::Engine::new(cfg.clone()).staleness(&path),
+                Ok(None)
+            )
+            && store_is_fresh(&path, &cfg, &db_path);
         return out.print_json(&serde_json::json!({
             "store": db_path.display().to_string(),
             "language": cfg.adapter.language.cache_suffix(),
@@ -1125,6 +1181,28 @@ fn emit_store_paths(repo: &Path, cfg: &Config) {
     } else {
         eprintln!("graph store:    (disabled via [graph_store].enabled = false)");
     }
+}
+
+fn run_cfg(args: CfgArgs, log_override: Option<&str>, out: Out) -> Result<()> {
+    let repo = load_repo(&args.repo, log_override)?;
+    let g = &repo.graph;
+    let id = find_symbol(g, &args.symbol, args.json, out)?;
+    let cf = match lcw_agent::cfg::control_flow(&repo, id) {
+        Ok(cf) => cf,
+        Err(e) => {
+            if args.json {
+                out.print_json(&aj::error(e.kind(), &e.message()))?;
+                return Err(Reported.into());
+            }
+            anyhow::bail!(e.message());
+        }
+    };
+    if args.json {
+        out.print_json(&lcw_agent::cfg::control_flow_json(g, id, &cf))?;
+    } else {
+        print!("{}", nav::format_cfg(g, id, &cf));
+    }
+    Ok(())
 }
 
 fn run_explain(args: ExplainArgs, log_override: Option<&str>, out: Out) -> Result<()> {
@@ -1540,6 +1618,51 @@ fn run_advise(mut args: AdviseArgs, log_override: Option<&str>, out: Out) -> Res
             lcw_agent::fit_text(out.budget, args.limit, |l| {
                 lcw_agent::advise::advise_text(&findings, l)
             })
+        );
+    }
+    Ok(())
+}
+
+fn run_api(args: ApiArgs, log_override: Option<&str>, out: Out) -> Result<()> {
+    let repo = load_repo(&args.repo, log_override)?;
+    let g = &repo.graph;
+    let modules = lcw_query::api_modules(g);
+    let Some(query) = args.module else {
+        if args.json {
+            out.print_json(&serde_json::json!({ "schema": 1, "modules": modules }))?;
+        } else {
+            println!("modules with a public API (lcw api <module>):");
+            for m in &modules {
+                println!("  {m}");
+            }
+        }
+        return Ok(());
+    };
+    let module = query.replace('-', "_");
+    let Some(api) = lcw_query::public_api(g, &module) else {
+        // Modules containing the query first, then the rest.
+        let (mut near, rest): (Vec<String>, Vec<String>) = modules
+            .into_iter()
+            .partition(|m| m.contains(module.as_str()));
+        near.extend(rest);
+        near.truncate(lcw_agent::MAX_CANDIDATES);
+        if args.json {
+            out.print_json(&aj::api_not_found(&query, &near))?;
+        } else {
+            println!(
+                "no module {query:?} in the graph; modules: {}",
+                near.join(", ")
+            );
+        }
+        return Err(Reported.into());
+    };
+    if args.json {
+        let v = lcw_agent::fit_json(out.budget, |l| aj::public_api(g, &api, args.limit.min(l)));
+        out.print_json(&v)?;
+    } else {
+        print!(
+            "{}",
+            lcw_agent::fit_text(out.budget, args.limit, |l| nav::format_api(g, &api, l))
         );
     }
     Ok(())

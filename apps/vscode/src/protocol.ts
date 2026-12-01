@@ -20,7 +20,8 @@ export type Method =
   | "readSourceSnippet"
   | "explainFunction"
   | "pickRepoFolder"
-  | "reveal";
+  | "reveal"
+  | "controlFlow";
 
 export const METHODS: readonly Method[] = [
   "analyze",
@@ -29,6 +30,7 @@ export const METHODS: readonly Method[] = [
   "explainFunction",
   "pickRepoFolder",
   "reveal",
+  "controlFlow",
 ];
 
 export interface RequestMessage {
@@ -59,6 +61,8 @@ export interface FocusMessage {
   /** 1-based cursor line; absent to select the file's first function. */
   line?: number;
   symbol?: FocusSymbol;
+  /** Also open the function's control-flow diagram (Analyze Function). */
+  cfg?: boolean;
 }
 
 export type ExtensionMessage =
@@ -71,7 +75,12 @@ export type ExtensionMessage =
 export const CANCELLED = "cancelled";
 
 /** A `focus` message; `line` is 1-based and dropped unless a positive integer. */
-export function focusMessage(file: string, line?: number, symbol?: FocusSymbol): FocusMessage {
+export function focusMessage(
+  file: string,
+  line?: number,
+  symbol?: FocusSymbol,
+  cfg = false,
+): FocusMessage {
   if (!file) {
     throw new Error("focus needs a file");
   }
@@ -81,6 +90,9 @@ export function focusMessage(file: string, line?: number, symbol?: FocusSymbol):
       : { type: "focus", file };
   if (symbol?.name) {
     msg.symbol = { name: symbol.name, containers: symbol.containers ?? [], line: symbol.line };
+  }
+  if (cfg) {
+    msg.cfg = true;
   }
   return msg;
 }
@@ -278,6 +290,40 @@ export function analyzeArgs(p: AnalyzeParams, workspaceRoot: string): string[] {
   return args;
 }
 
+/**
+ * `lcw cfg` arguments for a `controlFlow` request: the diagram of the function
+ * `symbol` (exact qualified name) in the repository `path` (ADR 0002).
+ */
+export function cfgArgs(p: { path?: unknown; symbol?: unknown; language?: unknown }, workspaceRoot: string): string[] {
+  const path = (typeof p.path === "string" ? p.path.trim() : "") || workspaceRoot;
+  const symbol = typeof p.symbol === "string" ? p.symbol.trim() : "";
+  if (!path || !symbol) {
+    throw new Error("controlFlow needs a repository path and a function name");
+  }
+  const args = ["cfg", "--json", "--path", path];
+  if (typeof p.language === "string" && p.language.trim()) {
+    args.push("--language", p.language.trim());
+  }
+  args.push("--", symbol);
+  return args;
+}
+
+/** The user-facing message in an `lcw … --json` error answer (`{"error", "message"}`), if any. */
+export function lcwErrorMessage(stdout: string): string | undefined {
+  try {
+    const v = JSON.parse(stdout) as { error?: unknown; message?: unknown; query?: unknown };
+    if (typeof v.message === "string" && v.message) {
+      return v.message;
+    }
+    if (typeof v.error === "string") {
+      return typeof v.query === "string" ? `${v.error}: ${v.query}` : v.error;
+    }
+  } catch {
+    // not JSON
+  }
+  return undefined;
+}
+
 /** `lcw languages` arguments for a `discoverLanguages` request. */
 export function languagesArgs(p: { path?: unknown }, workspaceRoot: string): string[] {
   const path = (typeof p.path === "string" ? p.path.trim() : "") || workspaceRoot;
@@ -426,3 +472,40 @@ export function symbolAt(symbols: FileSymbol[], line: number): FileSymbol | unde
 export function callersTitle(fanIn: number): string {
   return fanIn === 1 ? "1 caller" : `${fanIn} callers`;
 }
+
+/** Where a navigation query runs: the project root and its fast-mode language. */
+export interface QueryTarget {
+  root: string;
+  /** `lcw --language`; without it `lcw` falls back to `livewalk.toml`, else Rust. */
+  language?: string;
+}
+
+/**
+ * Arguments for a navigation query (`symbols`, `callers`, `impact`, `flow`):
+ * always the project root and, when known, the language, so a Python or Go
+ * file is never analyzed as Rust. `positional` follows `--` (a file or symbol).
+ */
+export function queryArgs(command: string, t: QueryTarget, positional: string, extra: string[] = []): string[] {
+  if (!t.root || !positional) {
+    throw new Error(`lcw ${command}: root and ${command === "symbols" ? "file" : "symbol"} are required`);
+  }
+  const args = [command, "--json", "--path", t.root];
+  if (t.language) {
+    args.push("--language", t.language);
+  }
+  args.push(...extra, "--", positional);
+  return args;
+}
+
+/**
+ * VS Code language ids of the files each fast-mode language parses
+ * (`.h` opens as `c`, `.tsx` as `typescriptreact`). Kept in step with
+ * `livewalk.codeLensLanguages`' default by a test.
+ */
+export const VSCODE_LANGUAGE_IDS: Readonly<Record<string, readonly string[]>> = {
+  rust: ["rust"],
+  typescript: ["typescript", "typescriptreact"],
+  python: ["python"],
+  go: ["go"],
+  cpp: ["cpp", "c"],
+};

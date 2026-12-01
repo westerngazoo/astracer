@@ -331,6 +331,52 @@ fn advise_ranks_located_findings() {
 }
 
 #[test]
+fn api_lists_a_crates_re_exports_and_rejects_unknown_modules() {
+    let f = Fixture::new("api");
+    let geo = f.repo.join("crates/geo/src");
+    std::fs::create_dir_all(&geo).unwrap();
+    std::fs::write(
+        geo.join("lib.rs"),
+        "pub mod motor;\npub use motor::Motor;\n",
+    )
+    .unwrap();
+    std::fs::write(
+        geo.join("motor.rs"),
+        "pub struct Motor;\nimpl Motor {\n    pub fn identity() -> Self { Motor }\n}\n",
+    )
+    .unwrap();
+
+    let (v, code) = f.json(&["api", "geo", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["module"], "geo");
+    let motor = &v["items"][0];
+    assert_eq!(motor["name"], "Motor", "{v}");
+    assert_eq!(motor["kind"], "type");
+    assert_eq!(motor["path"], "geo::motor::Motor");
+    assert_eq!(motor["functions"], 1);
+    assert_eq!(motor["at"], "crates/geo/src/motor.rs:3");
+    assert_eq!(motor["via"], "crates/geo/src/lib.rs:2");
+
+    let (v, code) = f.json(&["api", "--json"]);
+    assert_eq!(code, 0);
+    assert!(
+        v["modules"].as_array().unwrap().iter().any(|m| m == "geo"),
+        "{v}"
+    );
+
+    let (v, code) = f.json(&["api", "nope", "--json"]);
+    assert_eq!(code, 2, "{v}");
+    assert_eq!(v["error"], "not_found");
+    assert!(
+        v["modules"].as_array().unwrap().iter().any(|m| m == "geo"),
+        "{v}"
+    );
+
+    let o = f.lcw(&["api", "geo"]);
+    assert!(stdout(&o).contains("type     Motor"), "{}", stdout(&o));
+}
+
+#[test]
 fn ambiguous_and_unknown_symbols_list_candidates_and_exit_2() {
     let f = Fixture::new("lookup");
     let (v, code) = f.json(&["explain", "new", "--json"]);
@@ -438,6 +484,114 @@ fn view_data_emits_a_laid_out_graph_view() {
 
     let summary = stdout(&f.lcw(&["view-data"]));
     assert!(summary.contains(&format!("{nodes} nodes")), "{summary}");
+}
+
+#[test]
+fn cfg_draws_a_functions_paths_and_links_its_calls() {
+    let f = Fixture::new("cfg");
+    std::fs::write(
+        f.repo.join("src/flow.rs"),
+        "pub fn pick(x: i32) -> i32 {\n    if x > 0 {\n        return super::hub(x);\n    }\n    0\n}\n",
+    )
+    .unwrap();
+    let (v, code) = f.json(&["cfg", "flow::pick", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["at"], "src/flow.rs:1-6");
+    let kinds: Vec<&str> = v["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, vec!["entry", "exit", "branch", "return", "block"]);
+    assert_eq!(v["nodes"][2]["label"], "if x > 0");
+    assert_eq!(v["nodes"][3]["lines"], serde_json::json!([3, 3]));
+    assert!(
+        v["nodes"][3]["callees"][0]["qualified_name"]
+            .as_str()
+            .unwrap()
+            .ends_with("::hub"),
+        "{v}"
+    );
+    let edge = |from: u64, kind: &str| {
+        v["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["from"] == from && e["kind"] == kind)
+    };
+    assert!(
+        edge(2, "true") && edge(2, "false") && edge(3, "next"),
+        "{v}"
+    );
+
+    let text = stdout(&f.lcw(&["cfg", "flow::pick"]));
+    assert!(
+        text.contains("5 boxes") && text.contains("if x > 0"),
+        "{text}"
+    );
+
+    // An unknown function lists candidates and exits 2, as `explain` does.
+    let (v, code) = f.json(&["cfg", "no_such_fn", "--json"]);
+    assert_eq!(code, 2);
+    assert_eq!(v["error"], "not_found");
+}
+
+#[test]
+fn cfg_says_when_a_language_has_no_builder_yet() {
+    let f = Fixture::new("cfgpy");
+    std::fs::write(
+        f.repo.join("app.py"),
+        "def main():\n    if True:\n        return 1\n",
+    )
+    .unwrap();
+    let (v, code) = f.json(&["cfg", "main", "--json", "--language", "python"]);
+    assert_eq!(code, 2, "{v}");
+    assert_eq!(v["error"], "unavailable");
+    assert!(v["message"].as_str().unwrap().contains("python"), "{v}");
+}
+
+#[test]
+fn an_unreadable_saved_graph_is_never_fresh_and_cached_loads_reparse() {
+    // A store lcw cannot read (an older store format, or a damaged file) was
+    // reported `fresh` by `graph --json` on file times alone, so the editor
+    // asked for a cached load, which then failed with the store error.
+    let f = Fixture::new("badstore");
+    let root = f.repo.canonicalize().unwrap();
+    let root = root.to_string_lossy().into_owned();
+    let out = f.lcw(&["view-data", "--json"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let nodes = v["report"]["graph"]["nodes"].as_array().unwrap().len();
+
+    let (info, code) = f.json(&["graph", "--json", "--", &root]);
+    assert_eq!(code, 0);
+    assert_eq!(info["fresh"], true, "{info}");
+    let store = info["store"].as_str().unwrap().to_string();
+    std::fs::write(&store, b"not a graph store").unwrap();
+
+    let (info, _) = f.json(&["graph", "--json", "--", &root]);
+    assert_eq!(info["exists"], true, "{info}");
+    assert_eq!(info["fresh"], false, "{info}");
+
+    let cached = f.lcw(&["view-data", "--json", "--cached", "--", &root]);
+    assert!(
+        cached.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cached.stderr)
+    );
+    let c: Value = serde_json::from_slice(&cached.stdout).unwrap();
+    assert_eq!(
+        c["report"]["graph"]["nodes"].as_array().unwrap().len(),
+        nodes
+    );
+    // The re-analysis rewrote the store, so the next check is fresh again.
+    let (info, _) = f.json(&["graph", "--json", "--", &root]);
+    assert_eq!(info["fresh"], true, "{info}");
 }
 
 #[test]

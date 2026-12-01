@@ -2216,6 +2216,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "lcw-agent"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "lcw-analysis",
+ "lcw-config",
+ "lcw-core",
+ "lcw-engine",
+ "lcw-query",
+ "serde_json",
+]
+
+[[package]]
 name = "lcw-analysis"
 version = "0.1.0"
 dependencies = [
@@ -2247,6 +2260,7 @@ dependencies = [
 name = "lcw-desktop-api"
 version = "0.1.0"
 dependencies = [
+ "lcw-agent",
  "lcw-config",
  "lcw-core",
  "lcw-engine",

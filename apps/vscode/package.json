@@ -2,7 +2,7 @@
   "name": "livewalk",
   "displayName": "Livewalk (Live Code Walk)",
   "description": "Call graph, Code and Flow views for your workspace, with jump-to-source, caller CodeLens and flow-to-here, powered by the lcw CLI.",
-  "version": "0.3.1",
+  "version": "0.6.6",
   "publisher": "livewalk",
   "license": "MIT OR Apache-2.0",
   "repository": {
@@ -20,7 +20,18 @@
   "activationEvents": [
     "workspaceContains:Cargo.toml",
     "workspaceContains:livewalk.toml",
-    "onLanguage:rust"
+    "workspaceContains:go.mod",
+    "workspaceContains:pyproject.toml",
+    "workspaceContains:tsconfig.json",
+    "workspaceContains:CMakeLists.txt",
+    "workspaceContains:compile_commands.json",
+    "onLanguage:rust",
+    "onLanguage:python",
+    "onLanguage:go",
+    "onLanguage:typescript",
+    "onLanguage:typescriptreact",
+    "onLanguage:cpp",
+    "onLanguage:c"
   ],
   "contributes": {
     "commands": [
@@ -58,6 +69,26 @@
         "command": "livewalk.toggleCodeLens",
         "title": "Toggle Caller CodeLens",
         "category": "Livewalk"
+      },
+      {
+        "command": "livewalk.runAdvice",
+        "title": "Run Advice",
+        "category": "Livewalk"
+      },
+      {
+        "command": "livewalk.showAdvice",
+        "title": "Show Advice",
+        "category": "Livewalk"
+      },
+      {
+        "command": "livewalk.clearAdvice",
+        "title": "Clear Advice",
+        "category": "Livewalk"
+      },
+      {
+        "command": "livewalk.analyzeFunction",
+        "title": "Analyze Function (flow diagram)",
+        "category": "Livewalk"
       }
     ],
     "menus": {
@@ -74,7 +105,12 @@
         },
         {
           "command": "livewalk.showFlowToHere",
-          "when": "editorLangId == rust",
+          "when": "resourceExtname =~ /^\\.(rs|py|pyi|go|ts|tsx|mts|cts|cpp|cc|cxx|c\\+\\+|h|hpp|hh|hxx)$/",
+          "group": "navigation@90"
+        },
+        {
+          "command": "livewalk.analyzeFunction",
+          "when": "resourceExtname == .rs",
           "group": "navigation@90"
         }
       ],
@@ -107,6 +143,10 @@
         },
         {
           "command": "livewalk.showCallersHere",
+          "when": "editorIsOpen"
+        },
+        {
+          "command": "livewalk.analyzeFunction",
           "when": "editorIsOpen"
         }
       ]
@@ -146,7 +186,13 @@
             "type": "string"
           },
           "default": [
-            "rust"
+            "rust",
+            "typescript",
+            "typescriptreact",
+            "python",
+            "go",
+            "cpp",
+            "c"
           ],
           "description": "Language ids that get caller CodeLens."
         },
@@ -159,6 +205,16 @@
           "type": "string",
           "default": "",
           "markdownDescription": "Ollama model for **Explain** (empty: `$OLLAMA_MODEL`, else `qwen2.5-coder:7b`). Gemini reads `$GEMINI_API_KEY` from the editor's environment."
+        },
+        "livewalk.advise.onSave": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Re-run **Livewalk: Run Advice** for a project when one of its files is saved, once advice has been run for it."
+        },
+        "livewalk.advise.excludeTests": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Leave test and example code out of **Run Advice** (`lcw advise --exclude-tests`)."
         }
       }
     }
@@ -167,7 +223,7 @@
     "build": "tsc -p .",
     "watch": "tsc -w -p .",
     "media": "node scripts/copy-media.js",
-    "test": "npm run build && node --test out/test/protocol.test.js out/test/webviewHtml.test.js out/test/roots.test.js out/test/relocate.test.js",
+    "test": "npm run build && node --test out/test/protocol.test.js out/test/webviewHtml.test.js out/test/roots.test.js out/test/relocate.test.js out/test/advice.test.js out/test/groupLock.test.js",
     "package": "npm run build && npx --yes @vscode/vsce package --no-dependencies"
   },
   "devDependencies": {

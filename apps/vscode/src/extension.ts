@@ -1,10 +1,12 @@
 import * as vscode from "vscode";
 
 import { CallersCodeLens } from "./codelens";
+import { AdviceDiagnostics } from "./diagnostics";
 import { Lcw } from "./lcw";
 import { showCallers, showFlow, showImpact, SymbolCache, symbolAtCursor } from "./nav";
 import { openGraphHere, revealInGraph } from "./openHere";
 import { editorEcho, GraphPanel, syncEditorEnabled } from "./panel";
+import { QueryTarget } from "./protocol";
 
 /** Cursor-follow delay: one focus per pause, not per keystroke or arrow press. */
 const FOLLOW_DEBOUNCE_MS = 350;
@@ -14,6 +16,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const lcw = new Lcw(output);
   const symbols = new SymbolCache(lcw);
   const lens = new CallersCodeLens(symbols);
+  const advice = new AdviceDiagnostics(lcw);
 
   const register = (id: string, fn: (...args: never[]) => unknown) =>
     context.subscriptions.push(vscode.commands.registerCommand(id, fn));
@@ -28,21 +31,22 @@ export function activate(context: vscode.ExtensionContext): void {
     guarded(openGraphHere(context, lcw, uri, "explorer")),
   );
   register("livewalk.revealInGraph", () => guarded(revealInGraph(context, lcw)));
+  register("livewalk.analyzeFunction", () => guarded(revealInGraph(context, lcw, true)));
 
-  register("livewalk.showCallers", (root: string, symbol: string) => showCallers(lcw, root, symbol));
-  register("livewalk.showImpact", (root: string, symbol: string) => showImpact(lcw, root, symbol));
+  register("livewalk.showCallers", (target: QueryTarget, symbol: string) => showCallers(lcw, target, symbol));
+  register("livewalk.showImpact", (target: QueryTarget, symbol: string) => showImpact(lcw, target, symbol));
 
   register("livewalk.showCallersHere", async () => {
     const at = await symbolAtCursor(symbols).catch(reportError);
     if (at) {
-      await showCallers(lcw, at.root, at.symbol.qualified_name);
+      await showCallers(lcw, at.target, at.symbol.qualified_name);
     }
   });
 
   register("livewalk.showFlowToHere", async () => {
     const at = await symbolAtCursor(symbols).catch(reportError);
     if (at) {
-      await showFlow(lcw, output, at.root, at.symbol.qualified_name);
+      await showFlow(lcw, output, at.target, at.symbol.qualified_name);
     }
   });
 
@@ -50,6 +54,10 @@ export function activate(context: vscode.ExtensionContext): void {
     const cfg = vscode.workspace.getConfiguration("livewalk");
     await cfg.update("codeLens", !cfg.get<boolean>("codeLens"), vscode.ConfigurationTarget.Global);
   });
+
+  register("livewalk.runAdvice", () => guarded(advice.runForActive()));
+  register("livewalk.showAdvice", () => guarded(advice.show()));
+  register("livewalk.clearAdvice", () => advice.clear());
 
   let follow: NodeJS.Timeout | undefined;
   /**
@@ -82,7 +90,13 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     output,
     vscode.languages.registerCodeLensProvider({ scheme: "file" }, lens),
-    vscode.workspace.onDidSaveTextDocument(() => lens.refresh()),
+    advice,
+    vscode.workspace.onDidSaveTextDocument((doc) => {
+      lens.refresh();
+      if (doc.uri.scheme === "file" && adviseOnSave()) {
+        void advice.refreshFor(doc.uri.fsPath);
+      }
+    }),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration("livewalk")) {
         lens.refresh();
@@ -97,6 +111,10 @@ export function activate(context: vscode.ExtensionContext): void {
 /** Whether the panel follows the editor: `livewalk.syncEditor`, or the older `livewalk.followCursor`. */
 function followEnabled(): boolean {
   return syncEditorEnabled() || vscode.workspace.getConfiguration("livewalk").get<boolean>("followCursor", false);
+}
+
+function adviseOnSave(): boolean {
+  return vscode.workspace.getConfiguration("livewalk").get<boolean>("advise.onSave", false);
 }
 
 function reportError(e: unknown): undefined {

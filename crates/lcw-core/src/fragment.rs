@@ -90,6 +90,40 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
+/// A `type Name = Target<...>;` item, recorded so resolution can see through
+/// it: `Cga3::basis()` with `type Cga3 = Multivector<..>` is a call to
+/// `Multivector::basis` (ADR 0001 step 2). Only aliases of a named type are
+/// kept; one of a tuple, reference or function pointer owns no methods.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TypeAlias {
+    /// Module the alias is declared in, e.g. `garust_core`.
+    pub module: String,
+    /// The alias's name, e.g. `Cga3`.
+    pub name: String,
+    /// The aliased type's path as written, generic arguments dropped, e.g.
+    /// `Multivector` or `crate::mv::Multivector`.
+    pub target: String,
+}
+
+/// A `pub use` item: a name a module adds to its public surface (ADR 0001
+/// step 3). `pub use garust_physics as physics;` in `garust` is module
+/// `garust`, name `physics`, target `garust_physics`. Only fully `pub` uses
+/// count; `pub(crate)` and private ones are imports, not public API.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReExport {
+    /// The module whose public surface gains the name.
+    pub module: String,
+    /// The name it is exposed under, or `*` for a glob (`pub use m::*`).
+    pub name: String,
+    /// The re-exported item's path, absolute (`crate::`, `self::` and
+    /// `super::` resolved against `module`); for a glob, the module whose
+    /// public items are re-exported.
+    pub target: String,
+    /// Where the `pub use` is written. In a fragment `span.file` is
+    /// fragment-local and is remapped at resolution, like a definition's.
+    pub span: SourceSpan,
+}
+
 /// One file's pre-resolution contribution to the graph: the definitions it
 /// declares and the call sites it contains.
 ///
@@ -104,6 +138,13 @@ pub struct FileFragment {
     pub defs: Vec<Node>,
     /// Unresolved call sites in the file, in source order.
     pub calls: Vec<RawCall>,
+    /// Type aliases declared in the file (languages that have them). Optional
+    /// in the serialized form, like [`RawCall::receiver`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<TypeAlias>,
+    /// `pub use` items in the file, in source order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exports: Vec<ReExport>,
 }
 
 impl FileFragment {
@@ -113,6 +154,8 @@ impl FileFragment {
             path: path.into(),
             defs: Vec::new(),
             calls: Vec::new(),
+            aliases: Vec::new(),
+            exports: Vec::new(),
         }
     }
 }

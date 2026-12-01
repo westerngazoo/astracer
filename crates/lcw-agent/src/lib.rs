@@ -14,6 +14,7 @@
 //! Like every front end this crate renders; all traversal is `lcw-query`'s.
 
 pub mod advise;
+pub mod cfg;
 pub mod crates;
 pub mod json;
 

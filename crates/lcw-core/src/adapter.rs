@@ -4,6 +4,7 @@
 
 use std::path::PathBuf;
 
+use crate::control_flow::ControlFlow;
 use crate::fragment::FileFragment;
 use crate::graph::CodeGraph;
 use crate::source::SourceFile;
@@ -95,5 +96,14 @@ pub trait LanguageAdapter: Send + Sync {
     ) -> Result<CodeGraph, AdapterError> {
         let _ = ctx;
         self.resolve_fragments(fragments)
+    }
+
+    /// The control flow of the function called `name` whose definition
+    /// starts nearest `near_line` (1-based) in `source`, for a diagram
+    /// (ADR 0002). `None` when there is no such function with a body, or
+    /// this language has no builder yet (the default).
+    fn control_flow(&self, source: &str, name: &str, near_line: u32) -> Option<ControlFlow> {
+        let _ = (source, name, near_line);
+        None
     }
 }

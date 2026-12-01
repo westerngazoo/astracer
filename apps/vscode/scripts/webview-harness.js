@@ -12,7 +12,8 @@
 //   LANGUAGE       initial language meta (e.g. rust)
 //   CACHED=1       initial load from the saved graph
 //   FOCUS          initial focus, `file:line` or `file` (absolute or repo-relative)
-// GET /focus?file=<path>&line=<n> pushes a focus message (like Reveal in Graph);
+// GET /focus?file=<path>&line=<n> pushes a focus message (like Reveal in Graph;
+// &cfg=1 like Analyze Function, which also opens the flow diagram);
 // add &name=<fn>&container=<impl Type> to name the live symbol, as the
 // extension does from the editor's document symbols.
 // GET /fail-next makes the next analyze fail; /cancel-next makes it "cancelled".
@@ -25,6 +26,8 @@ const { spawn } = require("child_process");
 const {
   analyzeArgs,
   CANCELLED,
+  cfgArgs,
+  lcwErrorMessage,
   focusMessage,
   isRequest,
   languagesArgs,
@@ -88,7 +91,12 @@ function lcw(args, stdin, onProgress) {
     });
     child.on("error", reject);
     child.stdin.end(stdin ?? "");
-    child.on("close", (code) => (code === 0 ? resolve(out) : reject(new Error(err.trim() || `exit ${code}`))));
+    child.on("close", (code) => {
+      if (code === 0) return resolve(out);
+      const e = new Error(err.trim() || `exit ${code}`);
+      e.stdout = out;
+      reject(e);
+    });
   });
 }
 
@@ -128,6 +136,12 @@ async function answer(req) {
     case "pickRepoFolder":
       console.log("PICK FOLDER (harness returns null)");
       return { result: null };
+    case "controlFlow":
+      try {
+        return { resultJson: await lcw(cfgArgs(p, repo)) };
+      } catch (e) {
+        throw new Error(lcwErrorMessage(e.stdout || "") || e.message);
+      }
   }
   throw new Error(`unknown method ${req.method}`);
 }
@@ -188,7 +202,7 @@ http
         const symbol = name
           ? { name, containers: url.searchParams.getAll("container"), line: line || 1 }
           : undefined;
-        push(focusMessage(file, line, symbol));
+        push(focusMessage(file, line, symbol, url.searchParams.get("cfg") === "1"));
         console.log(`FOCUS ${file}${line ? ":" + line : ""}`);
         res.writeHead(200).end("ok");
       } else if (url.pathname === "/fail-next" || url.pathname === "/cancel-next") {

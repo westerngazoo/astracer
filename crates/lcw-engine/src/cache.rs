@@ -32,7 +32,24 @@ use serde::{Deserialize, Serialize};
 /// loops and test code until the file changed.
 ///
 /// 5: calls record whether they are `.await`ed directly.
-pub(crate) const CACHE_VERSION: u32 = 5;
+///
+/// 6: resolution drops generic arguments from call paths
+/// (`Multivector::<A, T>::zero` binds as `Multivector::zero`, ADR 0001). The
+/// fragments are unchanged, but this version is part of the stored graph's
+/// extractor id, so a graph resolved by version 5 is rebuilt.
+///
+/// 7: fragments record type aliases (`FileFragment::aliases`) and resolution
+/// sees through them (ADR 0001 step 2); a version-6 fragment would load with
+/// no aliases and leave `Alias::f` calls external until the file changed.
+///
+/// 8: fragments record `pub use` items (`FileFragment::exports`), carried
+/// into the graph's re-export table (ADR 0001 step 3a); a version-7 fragment
+/// would report no re-exports until the file changed.
+///
+/// 9: a relative `pub use` path naming a local submodule (`pub use
+/// world::Body;`) is anchored at it (`phys::world::Body`); graphs stored by
+/// version 8 keep the unanchored targets.
+pub(crate) const CACHE_VERSION: u32 = 9;
 
 /// File name of the cache document inside the cache directory.
 const CACHE_FILE: &str = "fragments.json";

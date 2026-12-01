@@ -26,6 +26,7 @@
 //! over the adjacency lists) and allocates only the result it hands back
 //! (Principle II).
 
+pub mod api;
 pub mod card;
 pub mod crates;
 pub mod entries;
@@ -40,13 +41,15 @@ pub mod resolve;
 pub mod roots;
 pub mod span;
 
+pub use api::{api_modules, public_api, ApiItem, ApiKind, PublicApi};
 pub use card::{
     call_sites, edge_kind_str, flags_of, kind_str, node_card, CallRef, CardMetrics, NodeCard,
 };
 pub use crates::{crate_view, CrateRow, CrateUsage, CrateView};
 pub use entries::{classify_entry, entry_points, mains, primary_entry, EntryKind, EntryPoint};
 pub use file::{
-    file_symbols, focus_target, nearest_at, node_at, node_named, repo_relative, FileSymbol,
+    file_module, file_symbols, focus_target, nearest_at, node_at, node_named, repo_relative,
+    FileSymbol,
 };
 pub use filter::{exclude, Exclusions};
 pub use flow::{

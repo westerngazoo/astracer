@@ -4,6 +4,7 @@ import * as path from "path";
 import * as vscode from "vscode";
 
 import { explainFunction } from "./explain";
+import { shouldLockGroup } from "./groupLock";
 import { Lcw, LcwError } from "./lcw";
 import { relocateIn, symbolAtLine } from "./live";
 import { openRange, resolveFile } from "./nav";
@@ -110,6 +111,7 @@ export class GraphPanel {
     );
     const gp = new GraphPanel(panel, media, webviewDir, lcw, { ...load, root });
     GraphPanel.panels.set(root, gp);
+    void lockOwnGroup(panel);
     if (load.focus?.line) {
       // The initial focus meta matches by line; this one also names the live definition.
       gp.focus(load.focus.file, load.focus.line, false, load.focus.cfg);
@@ -358,6 +360,15 @@ export class GraphPanel {
       return beside.viewColumn;
     }
     return own === vscode.ViewColumn.One ? vscode.ViewColumn.Two : vscode.ViewColumn.One;
+  }
+}
+
+/** Lock the new panel's editor group when it holds only the panel (see `shouldLockGroup`). */
+async function lockOwnGroup(panel: vscode.WebviewPanel): Promise<void> {
+  const group = vscode.window.tabGroups.activeTabGroup;
+  const same = group.viewColumn === panel.viewColumn;
+  if (same && shouldLockGroup(panel.active, group.tabs.length)) {
+    await vscode.commands.executeCommand("workbench.action.lockEditorGroup");
   }
 }
 

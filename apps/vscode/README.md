@@ -152,25 +152,25 @@ npm run media
 npm run package
 ```
 
-Install the result (`apps/vscode/livewalk-0.6.5.vsix`) into Cursor or VS Code:
+Install the result (`apps/vscode/livewalk-0.6.6.vsix`) into Cursor or VS Code:
 
 ```sh
-cursor --install-extension apps/vscode/livewalk-0.6.5.vsix
+cursor --install-extension apps/vscode/livewalk-0.6.6.vsix
 ```
 
 ```sh
-code --install-extension apps/vscode/livewalk-0.6.5.vsix
+code --install-extension apps/vscode/livewalk-0.6.6.vsix
 ```
 
 If the `cursor` or `code` command is not on your PATH, the binaries are inside
 the app bundles:
 
 ```sh
-/Applications/Cursor.app/Contents/Resources/app/bin/cursor --install-extension apps/vscode/livewalk-0.6.5.vsix
+/Applications/Cursor.app/Contents/Resources/app/bin/cursor --install-extension apps/vscode/livewalk-0.6.6.vsix
 ```
 
 ```sh
-"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code" --install-extension apps/vscode/livewalk-0.6.5.vsix
+"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code" --install-extension apps/vscode/livewalk-0.6.6.vsix
 ```
 
 Then reload the window (*Developer: Reload Window*).

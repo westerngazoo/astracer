@@ -31,7 +31,7 @@ use tree_sitter::{Node as TsNode, Parser};
 
 use alias::{collect_aliases, AliasTable};
 use infer::{FileTypes, LocalTypes};
-use reexport::{collect_exports, ModuleIndex};
+use reexport::{collect_exports, ExportTable, ModuleIndex};
 
 /// Parse a batch of Rust files into a single call graph.
 ///
@@ -183,12 +183,14 @@ pub fn resolve_fragments_with(fragments: &[FileFragment], ctx: &ResolveContext) 
     // Re-exports, once every module is known: a relative `use` path
     // (`pub use world::Body;`) is anchored at the local module it names.
     let modules = ModuleIndex::new(graph.nodes().map(|n| n.module_path.as_str()));
+    let mut exports = ExportTable::default();
     for frag in fragments {
         let file = graph.intern_file(frag.path.clone());
         for export in &frag.exports {
             let mut export = export.clone();
             export.span = with_file(export.span, file);
             export.target = modules.anchor(&export.module, &export.target);
+            exports.add(&export, map.file(file).0);
             graph.add_export(export);
         }
     }
@@ -228,7 +230,9 @@ pub fn resolve_fragments_with(fragments: &[FileFragment], ctx: &ResolveContext) 
                 short: rc.short.clone(),
                 receiver: rc.receiver.clone(),
             };
-            let target = resolve_target(&mut graph, &by_short, &owners, &aliases, &callee, &scope);
+            let target = resolve_target(
+                &mut graph, &by_short, &owners, &aliases, &exports, &callee, &scope,
+            );
             let edge_kind = if graph.node(target).kind == NodeKind::External {
                 EdgeKind::Unresolved
             } else {
@@ -1242,6 +1246,7 @@ fn resolve_target(
     by_short: &HashMap<String, Vec<NodeId>>,
     owners: &HashMap<String, HashSet<String>>,
     aliases: &AliasTable,
+    exports: &ExportTable,
     call: &Callee,
     scope: &CallerScope,
 ) -> NodeId {
@@ -1261,6 +1266,16 @@ fn resolve_target(
             .node_by_qualified(&call.path)
             .or_else(|| graph.node_by_qualified(&plain));
         if let Some(id) = exact {
+            return id;
+        }
+        // A path through a facade (`svc::compute` with `pub use
+        // model::compute;`) names the re-exported item (ADR 0001 step 3).
+        // Only an exact landing counts, so a glob invents nothing.
+        let through = exports
+            .rewrites(&plain, scope)
+            .into_iter()
+            .find_map(|p| graph.node_by_qualified(&p));
+        if let Some(id) = through {
             return id;
         }
     }

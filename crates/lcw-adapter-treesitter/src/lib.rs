@@ -1299,6 +1299,85 @@ mod tests {
         assert!(internal_targets(&unseen, named(&unseen, "server::go")).is_empty());
     }
 
+    /// api -> svc (a facade) -> model; other -> model, unseen by api. api
+    /// names model's items only through svc's paths (crate visibility is
+    /// transitive, so a bare call already reaches model).
+    fn parse_facade(svc: &str, api: &str) -> CodeGraph {
+        let ws = CrateGraph {
+            crates: vec![
+                krate("api", vec![1], vec![]),
+                krate("svc", vec![2], vec![]),
+                krate("model", vec![], vec![]),
+                krate("other", vec![2], vec![]),
+            ],
+            has_default_members: false,
+        };
+        let files = [
+            SourceFile::new("crates/model/src/lib.rs", "pub fn compute() {}"),
+            SourceFile::new("crates/svc/src/lib.rs", svc),
+            SourceFile::new(
+                "crates/other/src/lib.rs",
+                "pub use model::compute as hidden;",
+            ),
+            SourceFile::new("crates/api/src/lib.rs", api),
+        ];
+        let ctx = ResolveContext { crates: Some(&ws) };
+        RustTreeSitterAdapter::new()
+            .parse_with(&files, &ctx)
+            .unwrap()
+    }
+
+    fn api_targets(svc: &str, api: &str) -> Vec<String> {
+        let g = parse_facade(svc, api);
+        internal_targets(&g, named(&g, "api::go"))
+    }
+
+    #[test]
+    fn a_path_through_a_re_export_binds_to_its_target() {
+        let svc = "pub use model::compute;";
+        assert_eq!(
+            api_targets(svc, "pub fn go() { svc::compute(); }"),
+            vec!["compute"]
+        );
+    }
+
+    #[test]
+    fn a_bare_call_imported_from_a_facade_binds_to_its_target() {
+        let svc = "pub use model::compute;";
+        let api = "use svc::compute;\npub fn go() { compute(); }";
+        assert_eq!(api_targets(svc, api), vec!["compute"]);
+    }
+
+    #[test]
+    fn renamed_and_glob_re_exports_bind_only_names_the_target_declares() {
+        let renamed = "pub use model::compute as calc;";
+        assert_eq!(
+            api_targets(renamed, "pub fn go() { svc::calc(); }"),
+            vec!["compute"]
+        );
+        let glob = "pub use model::*;";
+        assert_eq!(
+            api_targets(glob, "pub fn go() { svc::compute(); }"),
+            vec!["compute"]
+        );
+        assert!(api_targets(glob, "pub fn go() { svc::missing(); }").is_empty());
+    }
+
+    #[test]
+    fn a_crate_private_use_or_an_unseen_facade_is_not_a_way_in() {
+        let private = "pub(crate) use model::compute;";
+        assert!(api_targets(private, "pub fn go() { svc::compute(); }").is_empty());
+        // `other` re-exports it too, but api does not depend on other.
+        let svc = "pub fn unrelated() {}";
+        assert!(api_targets(svc, "pub fn go() { other::hidden(); }").is_empty());
+    }
+
+    #[test]
+    fn a_re_export_loop_binds_nothing() {
+        let svc = "pub use svc::inner::f;\npub mod inner { pub use crate::f; }";
+        assert!(api_targets(svc, "pub fn go() { svc::f(); }").is_empty());
+    }
+
     #[test]
     fn calls_never_bind_into_a_crate_the_caller_does_not_depend_on() {
         let g = parse_ws(&[

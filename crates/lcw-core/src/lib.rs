@@ -25,7 +25,7 @@ pub use control_flow::{
     ControlFlowView, LABEL_MAX, MAX_CFG_NODES,
 };
 pub use diagnostic::{Diagnostic, Severity};
-pub use fragment::{CallKind, FileFragment, RawCall, ReExport, TypeAlias};
+pub use fragment::{CallKind, FileFragment, RawCall, ReExport, TraitImpl, TypeAlias};
 pub use graph::{
     CodeGraph, Edge, EdgeExport, EdgeKind, GraphExport, GraphSnapshot, Node, NodeFlags, NodeKind,
     NodeStats, SourceSpan,

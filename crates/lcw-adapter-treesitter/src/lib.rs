@@ -1378,6 +1378,116 @@ mod tests {
         assert!(api_targets(svc, "pub fn go() { svc::f(); }").is_empty());
     }
 
+    /// `(trait method, impl method start line)` for every dispatch edge.
+    fn dispatches(g: &CodeGraph) -> Vec<(String, u32)> {
+        let mut out: Vec<(String, u32)> = g
+            .edges()
+            .filter(|(_, _, e)| e.kind == EdgeKind::TraitDispatch)
+            .map(|(from, to, _)| {
+                (
+                    g.node(from).qualified_name.clone(),
+                    g.node(to).span.start_line,
+                )
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn a_dyn_call_flows_from_the_trait_method_into_each_impl() {
+        let g = parse(
+            r#"
+            pub trait Model {
+                fn score(&self) -> u32;
+                fn name(&self) -> &str { "m" }
+            }
+            pub struct Linear;
+            impl Model for Linear {
+                fn score(&self) -> u32 { 1 }
+            }
+            pub struct Quad;
+            impl Model for Quad {
+                fn score(&self) -> u32 { 2 }
+                fn name(&self) -> &str { "q" }
+            }
+            pub fn endpoint(m: &dyn Model) -> u32 { m.score() }
+            "#,
+        );
+        let endpoint = g.node_by_qualified("crate::endpoint").unwrap();
+        let score = g.node_by_qualified("crate::Model::score").unwrap();
+        assert_eq!(g.neighbors_out(endpoint).collect::<Vec<_>>(), vec![score]);
+        assert_eq!(
+            dispatches(&g),
+            vec![
+                ("crate::Model::name".to_string(), 13),
+                ("crate::Model::score".to_string(), 8),
+                ("crate::Model::score".to_string(), 12),
+            ]
+        );
+    }
+
+    #[test]
+    fn two_traits_on_one_type_keep_their_own_methods() {
+        let g = parse(
+            r#"
+            pub trait Start { fn run(&self); }
+            pub trait Stop { fn run(&self); }
+            pub struct Job;
+            impl Start for Job { fn run(&self) {} }
+            impl Stop for Job {
+                fn run(&self) {}
+            }
+            "#,
+        );
+        // Both methods are `crate::Job::run`, and the graph keeps one node
+        // per qualified name: the first, in `Start`'s block. `Stop::run`
+        // must not claim it just because the name matches.
+        assert_eq!(dispatches(&g), vec![("crate::Start::run".to_string(), 5)]);
+    }
+
+    #[test]
+    fn foreign_and_ambiguous_traits_get_no_dispatch_edges() {
+        let g = parse(
+            r#"
+            pub mod a { pub trait Model { fn score(&self); } }
+            pub mod b { pub trait Model { fn score(&self); } }
+            pub mod c {
+                pub struct X;
+                impl Model for X { fn score(&self) {} }
+                impl std::fmt::Display for X {
+                    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { Ok(()) }
+                }
+                pub struct Y;
+                impl crate::a::Model for Y { fn score(&self) {} }
+            }
+            "#,
+        );
+        // `Model` alone could be a's or b's; only the qualified impl links.
+        assert_eq!(
+            dispatches(&g),
+            vec![("crate::a::Model::score".to_string(), 11)]
+        );
+    }
+
+    #[test]
+    fn an_impl_links_only_to_a_trait_its_crate_can_see() {
+        let tr = "pub trait Model { fn score(&self); }";
+        let imp = "pub struct X;\nimpl Model for X { fn score(&self) {} }";
+        // server depends on store: store's trait is seen.
+        let seen = parse_ws(&[
+            ("crates/store/src/lib.rs", tr),
+            ("crates/server/src/lib.rs", imp),
+        ]);
+        assert_eq!(dispatches(&seen).len(), 1);
+        // A trait in cli, which server does not depend on, is not.
+        let unseen = parse_ws(&[
+            ("crates/cli/src/lib.rs", tr),
+            ("crates/server/src/lib.rs", imp),
+        ]);
+        assert!(dispatches(&unseen).is_empty());
+    }
+
     #[test]
     fn calls_never_bind_into_a_crate_the_caller_does_not_depend_on() {
         let g = parse_ws(&[

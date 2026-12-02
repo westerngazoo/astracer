@@ -4,13 +4,23 @@
 //!
 //! Only fully `pub` uses at module level count. A private or `pub(crate)` use
 //! is an import, and a `use` inside a function body is local to it.
+//!
+//! At resolution (ADR 0001 step 3b) a call path written through a facade
+//! (`svc::compute()` with `pub use model::compute;` in `svc`) is rewritten to
+//! the path it re-exports. A rewrite only counts when it lands exactly on a
+//! definition, so a glob never invents a name its target does not declare.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use lcw_core::{FileId, ReExport};
+use lcw_core::{CrateIdx, FileId, ReExport};
 use tree_sitter::Node as TsNode;
 
-use super::{field_text, join, node_text, span_of};
+use super::{field_text, join, node_text, span_of, CallerScope};
+
+/// Longest chain of re-exports followed (`a` re-exports `b::f`, which
+/// re-exports `c::f`, ...). Like alias chains, a longer one is more likely a
+/// loop than a real facade.
+const MAX_EXPORT_HOPS: usize = 4;
 
 /// The `pub use` items declared at module level in a file (nested `mod`
 /// blocks included), in source order, with absolute targets.
@@ -180,5 +190,97 @@ impl ModuleIndex {
             return format!("{module}::{target}");
         }
         target.to_string()
+    }
+}
+
+/// Every `pub use` in the analyzed sources, by the module that declares it.
+#[derive(Default)]
+pub(super) struct ExportTable {
+    by_module: HashMap<String, Vec<ExportDef>>,
+}
+
+struct ExportDef {
+    /// The exposed name, or `*` for a glob.
+    name: String,
+    target: String,
+    krate: Option<CrateIdx>,
+}
+
+impl ExportTable {
+    /// Record `export` (target already anchored) as declared in `krate`.
+    pub(super) fn add(&mut self, export: &ReExport, krate: Option<CrateIdx>) {
+        self.by_module
+            .entry(export.module.clone())
+            .or_default()
+            .push(ExportDef {
+                name: export.name.clone(),
+                target: export.target.clone(),
+                krate,
+            });
+    }
+
+    /// The paths `path` stands for through re-exports declared in crates
+    /// the caller can see, nearest first: each hop rewrites the longest
+    /// module prefix that re-exports the next segment, up to
+    /// [`MAX_EXPORT_HOPS`] hops, never revisiting a path (a loop ends the
+    /// walk). A leading `crate::` is the caller's own crate root. Empty when
+    /// no visible re-export applies. The caller decides which result, if
+    /// any, names a definition.
+    pub(super) fn rewrites(&self, path: &str, scope: &CallerScope) -> Vec<String> {
+        let start = match path.strip_prefix("crate::") {
+            Some(rest) => {
+                let root = scope.module.split("::").next().unwrap_or_default();
+                format!("{root}::{rest}")
+            }
+            None => path.to_string(),
+        };
+        let mut seen = HashSet::from([start.clone()]);
+        let mut frontier = vec![start];
+        let mut out = Vec::new();
+        for _ in 0..MAX_EXPORT_HOPS {
+            let mut next = Vec::new();
+            for current in &frontier {
+                for rewritten in self.one_hop(current, scope) {
+                    if seen.insert(rewritten.clone()) {
+                        out.push(rewritten.clone());
+                        next.push(rewritten);
+                    }
+                }
+            }
+            if next.is_empty() {
+                break;
+            }
+            frontier = next;
+        }
+        out
+    }
+
+    /// Every rewrite of `path` by one visible re-export, longest module
+    /// prefix first.
+    fn one_hop(&self, path: &str, scope: &CallerScope) -> Vec<String> {
+        let segs: Vec<&str> = path.split("::").collect();
+        let mut out = Vec::new();
+        for k in (1..segs.len()).rev() {
+            let Some(defs) = self.by_module.get(&segs[..k].join("::")) else {
+                continue;
+            };
+            let (name, rest) = (segs[k], &segs[k + 1..]);
+            for def in defs.iter().filter(|d| scope.sees_crate(d.krate)) {
+                let head = if def.name == name {
+                    def.target.clone()
+                } else if def.name == "*" {
+                    format!("{}::{name}", def.target)
+                } else {
+                    continue;
+                };
+                out.push(
+                    std::iter::once(head.as_str())
+                        .chain(rest.iter().copied())
+                        .collect::<Vec<_>>()
+                        .join("::"),
+                );
+            }
+        }
+        out
     }
 }

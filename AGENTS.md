@@ -68,6 +68,12 @@ When adding or changing code, keep an eye on:
   the alias's crate is visible to the caller, the visible aliases of that name
   agree (own module, then own crate, then all), and the chain ends within 4
   hops without looping. Otherwise the call stays as written.
+- A trait method declared in the repo links to the methods of that name in
+  the `impl Trait for Type` blocks that implement it (`TraitDispatch`), when
+  the trait path names exactly one visible repo trait (nearest first: same
+  module, then same crate). Calls still bind to the trait method, never
+  straight to an impl, and a foreign trait gets no edges
+  ([ADR 0004](docs/decisions/0004-rust-trait-dispatch-edges.md)).
 
 ## Coding conventions
 - Rust 2021, `cargo fmt` clean, `cargo clippy` warning-free.

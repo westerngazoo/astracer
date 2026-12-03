@@ -1286,11 +1286,14 @@ fn resolve_target(
         }
         // A path through a facade (`svc::compute` with `pub use
         // model::compute;`) names the re-exported item (ADR 0001 step 3).
-        // Only an exact landing counts, so a glob invents nothing.
+        // Only an exact landing counts, so a glob invents nothing. Seeing the
+        // facade is not seeing what it re-exports (a `#[cfg(test)] pub use`
+        // of a dev-dependency), so the landing is checked too.
         let through = exports
             .rewrites(&plain, scope)
             .into_iter()
-            .find_map(|p| graph.node_by_qualified(&p));
+            .filter_map(|p| graph.node_by_qualified(&p))
+            .find(|&id| scope.sees(id));
         if let Some(id) = through {
             return id;
         }

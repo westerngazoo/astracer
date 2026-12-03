@@ -1306,9 +1306,10 @@ mod tests {
         let ws = CrateGraph {
             crates: vec![
                 krate("api", vec![1], vec![]),
-                krate("svc", vec![2], vec![]),
+                krate("svc", vec![2], vec![4]),
                 krate("model", vec![], vec![]),
                 krate("other", vec![2], vec![]),
+                krate("fixtures", vec![], vec![]),
             ],
             has_default_members: false,
         };
@@ -1319,6 +1320,7 @@ mod tests {
                 "crates/other/src/lib.rs",
                 "pub use model::compute as hidden;",
             ),
+            SourceFile::new("crates/fixtures/src/lib.rs", "pub fn sample() {}"),
             SourceFile::new("crates/api/src/lib.rs", api),
         ];
         let ctx = ResolveContext { crates: Some(&ws) };
@@ -1370,6 +1372,14 @@ mod tests {
         // `other` re-exports it too, but api does not depend on other.
         let svc = "pub fn unrelated() {}";
         assert!(api_targets(svc, "pub fn go() { other::hidden(); }").is_empty());
+    }
+
+    #[test]
+    fn a_re_export_of_a_crate_the_caller_cannot_see_binds_nothing() {
+        // svc sees `fixtures` only as a dev-dependency, so api, which depends
+        // on svc normally, never reaches it through svc.
+        let svc = "#[cfg(test)]\npub use fixtures::sample;";
+        assert!(api_targets(svc, "pub fn go() { svc::sample(); }").is_empty());
     }
 
     #[test]

@@ -49,7 +49,15 @@ use serde::{Deserialize, Serialize};
 /// 9: a relative `pub use` path naming a local submodule (`pub use
 /// world::Body;`) is anchored at it (`phys::world::Body`); graphs stored by
 /// version 8 keep the unanchored targets.
-pub(crate) const CACHE_VERSION: u32 = 9;
+///
+/// 10: a call path written through a re-export (`svc::compute` with `pub use
+/// model::compute;` in `svc`) binds to the re-exported definition (ADR 0001
+/// step 3b); graphs stored by version 9 leave it external.
+///
+/// 11: fragments record `impl Trait for Type` blocks (`FileFragment::impls`)
+/// and trait methods carry `in_trait`, so each repo trait method links to
+/// its impls (ADR 0004); a version-10 fragment would add no such edges.
+pub(crate) const CACHE_VERSION: u32 = 11;
 
 /// File name of the cache document inside the cache directory.
 const CACHE_FILE: &str = "fragments.json";

@@ -121,6 +121,11 @@ pub struct NodeFlags {
     /// receiver is no evidence for this impl.
     #[serde(default, skip_serializing_if = "is_false")]
     pub is_trait_impl: bool,
+    /// Declared in a `trait` block: the method every call through a trait
+    /// object or bound binds to, linked to its implementations by
+    /// `TraitDispatch` edges (ADR 0004).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub in_trait: bool,
     /// Defined in example or benchmark code (`examples/`, `benches/`), which
     /// `--exclude-examples` drops alongside tests.
     #[serde(default, skip_serializing_if = "is_false")]

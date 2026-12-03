@@ -15,6 +15,7 @@
 
 mod alias;
 pub mod cfg;
+mod dispatch;
 mod infer;
 mod reexport;
 
@@ -30,8 +31,9 @@ use lcw_core::{
 use tree_sitter::{Node as TsNode, Parser};
 
 use alias::{collect_aliases, AliasTable};
+use dispatch::{collect_impls, link_trait_impls};
 use infer::{FileTypes, LocalTypes};
-use reexport::{collect_exports, ModuleIndex};
+use reexport::{collect_exports, ExportTable, ModuleIndex};
 
 /// Parse a batch of Rust files into a single call graph.
 ///
@@ -115,6 +117,8 @@ fn extract_with_parser(parser: &mut Parser, sf: &SourceFile) -> Result<FileFragm
     collect_aliases(tree.root_node(), &sf.text, &module_base, &mut aliases);
     let mut exports = Vec::new();
     collect_exports(tree.root_node(), &sf.text, &module_base, &mut exports);
+    let mut impls = Vec::new();
+    collect_impls(tree.root_node(), &sf.text, &module_base, &mut impls);
 
     Ok(FileFragment {
         path: sf.path.clone(),
@@ -122,6 +126,7 @@ fn extract_with_parser(parser: &mut Parser, sf: &SourceFile) -> Result<FileFragm
         calls,
         aliases,
         exports,
+        impls,
     })
 }
 
@@ -183,12 +188,14 @@ pub fn resolve_fragments_with(fragments: &[FileFragment], ctx: &ResolveContext) 
     // Re-exports, once every module is known: a relative `use` path
     // (`pub use world::Body;`) is anchored at the local module it names.
     let modules = ModuleIndex::new(graph.nodes().map(|n| n.module_path.as_str()));
+    let mut exports = ExportTable::default();
     for frag in fragments {
         let file = graph.intern_file(frag.path.clone());
         for export in &frag.exports {
             let mut export = export.clone();
             export.span = with_file(export.span, file);
             export.target = modules.anchor(&export.module, &export.target);
+            exports.add(&export, map.file(file).0);
             graph.add_export(export);
         }
     }
@@ -228,7 +235,9 @@ pub fn resolve_fragments_with(fragments: &[FileFragment], ctx: &ResolveContext) 
                 short: rc.short.clone(),
                 receiver: rc.receiver.clone(),
             };
-            let target = resolve_target(&mut graph, &by_short, &owners, &aliases, &callee, &scope);
+            let target = resolve_target(
+                &mut graph, &by_short, &owners, &aliases, &exports, &callee, &scope,
+            );
             let edge_kind = if graph.node(target).kind == NodeKind::External {
                 EdgeKind::Unresolved
             } else {
@@ -241,6 +250,9 @@ pub fn resolve_fragments_with(fragments: &[FileFragment], ctx: &ResolveContext) 
             graph.add_edge(caller, target, edge);
         }
     }
+
+    // Pass 3: trait methods to the impls of them (ADR 0004).
+    link_trait_impls(&mut graph, fragments, &map);
 
     graph
 }
@@ -329,6 +341,8 @@ struct DefCtx {
     in_test: bool,
     /// Directly inside an `impl Trait for Type` block.
     trait_impl: bool,
+    /// Directly inside a `trait` block.
+    in_trait: bool,
 }
 
 fn collect_defs_into(defs: &mut Vec<Node>, node: TsNode, text: &str, scope: &str, ctx: DefCtx) {
@@ -341,6 +355,7 @@ fn collect_defs_into(defs: &mut Vec<Node>, node: TsNode, text: &str, scope: &str
                 let inner_ctx = DefCtx {
                     in_test: ctx.in_test || has_test_attr(child, text),
                     trait_impl: false,
+                    in_trait: false,
                 };
                 if let Some(body) = child.child_by_field_name("body") {
                     collect_defs_into(defs, body, text, &inner, inner_ctx);
@@ -356,6 +371,7 @@ fn collect_defs_into(defs: &mut Vec<Node>, node: TsNode, text: &str, scope: &str
                 let inner_ctx = DefCtx {
                     in_test: ctx.in_test || has_test_attr(child, text),
                     trait_impl: child.child_by_field_name("trait").is_some(),
+                    in_trait: false,
                 };
                 if let Some(body) = child.child_by_field_name("body") {
                     collect_defs_into(defs, body, text, &inner, inner_ctx);
@@ -367,6 +383,7 @@ fn collect_defs_into(defs: &mut Vec<Node>, node: TsNode, text: &str, scope: &str
                 let inner_ctx = DefCtx {
                     in_test: ctx.in_test,
                     trait_impl: false,
+                    in_trait: true,
                 };
                 if let Some(body) = child.child_by_field_name("body") {
                     collect_defs_into(defs, body, text, &inner, inner_ctx);
@@ -382,6 +399,7 @@ fn collect_defs_into(defs: &mut Vec<Node>, node: TsNode, text: &str, scope: &str
                 let nested = DefCtx {
                     in_test: node.flags.is_test,
                     trait_impl: false,
+                    in_trait: false,
                 };
                 defs.push(node);
                 if let Some(body) = child.child_by_field_name("body") {
@@ -406,6 +424,7 @@ fn make_function_node(
     let mut flags = compute_flags(func, text, module_path, name);
     flags.is_test |= ctx.in_test;
     flags.is_trait_impl = ctx.trait_impl;
+    flags.in_trait = ctx.in_trait;
     let stats = compute_stats(func, text);
     let kind = if flags.is_method {
         NodeKind::Method
@@ -439,6 +458,7 @@ fn compute_flags(func: TsNode, text: &str, module_path: &str, name: &str) -> Nod
         is_generic: func.child_by_field_name("type_parameters").is_some(),
         is_exported: is_exported_fn(func, text, header),
         is_trait_impl: false,
+        in_trait: false,
         is_example: false,
     }
 }
@@ -1242,6 +1262,7 @@ fn resolve_target(
     by_short: &HashMap<String, Vec<NodeId>>,
     owners: &HashMap<String, HashSet<String>>,
     aliases: &AliasTable,
+    exports: &ExportTable,
     call: &Callee,
     scope: &CallerScope,
 ) -> NodeId {
@@ -1261,6 +1282,19 @@ fn resolve_target(
             .node_by_qualified(&call.path)
             .or_else(|| graph.node_by_qualified(&plain));
         if let Some(id) = exact {
+            return id;
+        }
+        // A path through a facade (`svc::compute` with `pub use
+        // model::compute;`) names the re-exported item (ADR 0001 step 3).
+        // Only an exact landing counts, so a glob invents nothing. Seeing the
+        // facade is not seeing what it re-exports (a `#[cfg(test)] pub use`
+        // of a dev-dependency), so the landing is checked too.
+        let through = exports
+            .rewrites(&plain, scope)
+            .into_iter()
+            .filter_map(|p| graph.node_by_qualified(&p))
+            .find(|&id| scope.sees(id));
+        if let Some(id) = through {
             return id;
         }
     }

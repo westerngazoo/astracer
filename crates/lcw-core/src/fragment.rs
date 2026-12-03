@@ -124,6 +124,22 @@ pub struct ReExport {
     pub span: SourceSpan,
 }
 
+/// An `impl Trait for Type` block, recorded so resolution can link the
+/// trait's methods to the ones this block defines (ADR 0004). The methods
+/// themselves are ordinary definitions; the block's line range tells which
+/// of them implement this trait rather than another one on the same type.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TraitImpl {
+    /// Module the `impl` block is written in.
+    pub module: String,
+    /// The trait's path as written, generic arguments dropped, e.g.
+    /// `Model` or `crate::model::Model`.
+    pub trait_path: String,
+    /// The whole block. In a fragment `span.file` is fragment-local and is
+    /// remapped at resolution, like a definition's.
+    pub span: SourceSpan,
+}
+
 /// One file's pre-resolution contribution to the graph: the definitions it
 /// declares and the call sites it contains.
 ///
@@ -145,6 +161,9 @@ pub struct FileFragment {
     /// `pub use` items in the file, in source order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exports: Vec<ReExport>,
+    /// `impl Trait for Type` blocks in the file, in source order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub impls: Vec<TraitImpl>,
 }
 
 impl FileFragment {
@@ -156,6 +175,7 @@ impl FileFragment {
             calls: Vec::new(),
             aliases: Vec::new(),
             exports: Vec::new(),
+            impls: Vec::new(),
         }
     }
 }

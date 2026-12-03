@@ -1299,6 +1299,205 @@ mod tests {
         assert!(internal_targets(&unseen, named(&unseen, "server::go")).is_empty());
     }
 
+    /// api -> svc (a facade) -> model; other -> model, unseen by api. api
+    /// names model's items only through svc's paths (crate visibility is
+    /// transitive, so a bare call already reaches model).
+    fn parse_facade(svc: &str, api: &str) -> CodeGraph {
+        let ws = CrateGraph {
+            crates: vec![
+                krate("api", vec![1], vec![]),
+                krate("svc", vec![2], vec![4]),
+                krate("model", vec![], vec![]),
+                krate("other", vec![2], vec![]),
+                krate("fixtures", vec![], vec![]),
+            ],
+            has_default_members: false,
+        };
+        let files = [
+            SourceFile::new("crates/model/src/lib.rs", "pub fn compute() {}"),
+            SourceFile::new("crates/svc/src/lib.rs", svc),
+            SourceFile::new(
+                "crates/other/src/lib.rs",
+                "pub use model::compute as hidden;",
+            ),
+            SourceFile::new("crates/fixtures/src/lib.rs", "pub fn sample() {}"),
+            SourceFile::new("crates/api/src/lib.rs", api),
+        ];
+        let ctx = ResolveContext { crates: Some(&ws) };
+        RustTreeSitterAdapter::new()
+            .parse_with(&files, &ctx)
+            .unwrap()
+    }
+
+    fn api_targets(svc: &str, api: &str) -> Vec<String> {
+        let g = parse_facade(svc, api);
+        internal_targets(&g, named(&g, "api::go"))
+    }
+
+    #[test]
+    fn a_path_through_a_re_export_binds_to_its_target() {
+        let svc = "pub use model::compute;";
+        assert_eq!(
+            api_targets(svc, "pub fn go() { svc::compute(); }"),
+            vec!["compute"]
+        );
+    }
+
+    #[test]
+    fn a_bare_call_imported_from_a_facade_binds_to_its_target() {
+        let svc = "pub use model::compute;";
+        let api = "use svc::compute;\npub fn go() { compute(); }";
+        assert_eq!(api_targets(svc, api), vec!["compute"]);
+    }
+
+    #[test]
+    fn renamed_and_glob_re_exports_bind_only_names_the_target_declares() {
+        let renamed = "pub use model::compute as calc;";
+        assert_eq!(
+            api_targets(renamed, "pub fn go() { svc::calc(); }"),
+            vec!["compute"]
+        );
+        let glob = "pub use model::*;";
+        assert_eq!(
+            api_targets(glob, "pub fn go() { svc::compute(); }"),
+            vec!["compute"]
+        );
+        assert!(api_targets(glob, "pub fn go() { svc::missing(); }").is_empty());
+    }
+
+    #[test]
+    fn a_crate_private_use_or_an_unseen_facade_is_not_a_way_in() {
+        let private = "pub(crate) use model::compute;";
+        assert!(api_targets(private, "pub fn go() { svc::compute(); }").is_empty());
+        // `other` re-exports it too, but api does not depend on other.
+        let svc = "pub fn unrelated() {}";
+        assert!(api_targets(svc, "pub fn go() { other::hidden(); }").is_empty());
+    }
+
+    #[test]
+    fn a_re_export_of_a_crate_the_caller_cannot_see_binds_nothing() {
+        // svc sees `fixtures` only as a dev-dependency, so api, which depends
+        // on svc normally, never reaches it through svc.
+        let svc = "#[cfg(test)]\npub use fixtures::sample;";
+        assert!(api_targets(svc, "pub fn go() { svc::sample(); }").is_empty());
+    }
+
+    #[test]
+    fn a_re_export_loop_binds_nothing() {
+        let svc = "pub use svc::inner::f;\npub mod inner { pub use crate::f; }";
+        assert!(api_targets(svc, "pub fn go() { svc::f(); }").is_empty());
+    }
+
+    /// `(trait method, impl method start line)` for every dispatch edge.
+    fn dispatches(g: &CodeGraph) -> Vec<(String, u32)> {
+        let mut out: Vec<(String, u32)> = g
+            .edges()
+            .filter(|(_, _, e)| e.kind == EdgeKind::TraitDispatch)
+            .map(|(from, to, _)| {
+                (
+                    g.node(from).qualified_name.clone(),
+                    g.node(to).span.start_line,
+                )
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn a_dyn_call_flows_from_the_trait_method_into_each_impl() {
+        let g = parse(
+            r#"
+            pub trait Model {
+                fn score(&self) -> u32;
+                fn name(&self) -> &str { "m" }
+            }
+            pub struct Linear;
+            impl Model for Linear {
+                fn score(&self) -> u32 { 1 }
+            }
+            pub struct Quad;
+            impl Model for Quad {
+                fn score(&self) -> u32 { 2 }
+                fn name(&self) -> &str { "q" }
+            }
+            pub fn endpoint(m: &dyn Model) -> u32 { m.score() }
+            "#,
+        );
+        let endpoint = g.node_by_qualified("crate::endpoint").unwrap();
+        let score = g.node_by_qualified("crate::Model::score").unwrap();
+        assert_eq!(g.neighbors_out(endpoint).collect::<Vec<_>>(), vec![score]);
+        assert_eq!(
+            dispatches(&g),
+            vec![
+                ("crate::Model::name".to_string(), 13),
+                ("crate::Model::score".to_string(), 8),
+                ("crate::Model::score".to_string(), 12),
+            ]
+        );
+    }
+
+    #[test]
+    fn two_traits_on_one_type_keep_their_own_methods() {
+        let g = parse(
+            r#"
+            pub trait Start { fn run(&self); }
+            pub trait Stop { fn run(&self); }
+            pub struct Job;
+            impl Start for Job { fn run(&self) {} }
+            impl Stop for Job {
+                fn run(&self) {}
+            }
+            "#,
+        );
+        // Both methods are `crate::Job::run`, and the graph keeps one node
+        // per qualified name: the first, in `Start`'s block. `Stop::run`
+        // must not claim it just because the name matches.
+        assert_eq!(dispatches(&g), vec![("crate::Start::run".to_string(), 5)]);
+    }
+
+    #[test]
+    fn foreign_and_ambiguous_traits_get_no_dispatch_edges() {
+        let g = parse(
+            r#"
+            pub mod a { pub trait Model { fn score(&self); } }
+            pub mod b { pub trait Model { fn score(&self); } }
+            pub mod c {
+                pub struct X;
+                impl Model for X { fn score(&self) {} }
+                impl std::fmt::Display for X {
+                    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { Ok(()) }
+                }
+                pub struct Y;
+                impl crate::a::Model for Y { fn score(&self) {} }
+            }
+            "#,
+        );
+        // `Model` alone could be a's or b's; only the qualified impl links.
+        assert_eq!(
+            dispatches(&g),
+            vec![("crate::a::Model::score".to_string(), 11)]
+        );
+    }
+
+    #[test]
+    fn an_impl_links_only_to_a_trait_its_crate_can_see() {
+        let tr = "pub trait Model { fn score(&self); }";
+        let imp = "pub struct X;\nimpl Model for X { fn score(&self) {} }";
+        // server depends on store: store's trait is seen.
+        let seen = parse_ws(&[
+            ("crates/store/src/lib.rs", tr),
+            ("crates/server/src/lib.rs", imp),
+        ]);
+        assert_eq!(dispatches(&seen).len(), 1);
+        // A trait in cli, which server does not depend on, is not.
+        let unseen = parse_ws(&[
+            ("crates/cli/src/lib.rs", tr),
+            ("crates/server/src/lib.rs", imp),
+        ]);
+        assert!(dispatches(&unseen).is_empty());
+    }
+
     #[test]
     fn calls_never_bind_into_a_crate_the_caller_does_not_depend_on() {
         let g = parse_ws(&[

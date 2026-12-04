@@ -36,7 +36,7 @@ ra_ap_ide_db = { version = "0.0.352", optional = true }
 ra_ap_base_db = { version = "0.0.352", optional = true }
 ra_ap_load-cargo = { version = "0.0.352", optional = true }
 ra_ap_project_model = { version = "0.0.352", optional = true }
-ra_ap_vfs = { version = "0.0.352", optional = true }
+ra_ap_vfs = { version = "0.0.369", optional = true }
 
 # rust-analyzer's `ra-ap-rustc_lexer` has a const-assert that `unicode-ident`
 # and `unicode-properties` agree on their Unicode version. `unicode-properties`

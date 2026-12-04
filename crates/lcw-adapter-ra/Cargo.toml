@@ -34,7 +34,7 @@ lcw-core = { path = "../lcw-core" }
 ra_ap_ide = { version = "0.0.352", optional = true }
 ra_ap_ide_db = { version = "0.0.352", optional = true }
 ra_ap_base_db = { version = "0.0.352", optional = true }
-ra_ap_load-cargo = { version = "0.0.352", optional = true }
+ra_ap_load-cargo = { version = "0.0.358", optional = true }
 ra_ap_project_model = { version = "0.0.352", optional = true }
 ra_ap_vfs = { version = "0.0.352", optional = true }
 

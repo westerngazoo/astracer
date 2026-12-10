@@ -14,8 +14,10 @@ env:
 
 jobs:
   # ---------------------------------------------------------------------------
-  # Ship the `lcw` CLI (crate `lcw-cli`, binary `lcw`) as a release binary for
-  # the five supported host/target combinations.
+  # Ship the `lcw` CLI (crate `lcw-cli`) and the `lcw-mcp` server as release
+  # binaries for the five supported host/target combinations, one archive per
+  # target. `scripts/install-lcw.sh` installs them from here, so using Livewalk
+  # never needs a local build.
   # ---------------------------------------------------------------------------
   cli:
     name: lcw (${{ matrix.target }})
@@ -57,32 +59,34 @@ jobs:
         with:
           key: ${{ matrix.target }}
 
-      - name: Build lcw (release)
+      - name: Build lcw and lcw-mcp (release)
         shell: bash
         env:
           # Point Cargo + the `cc` crate at the aarch64 cross tools (ignored for
           # every other target).
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
           CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
-        run: cargo build -p lcw-cli --bin lcw --release --locked --target ${{ matrix.target }}
+        run: cargo build -p lcw-cli -p lcw-mcp --bins --release --locked --target ${{ matrix.target }}
 
       - name: Package archive
         id: package
         shell: bash
         run: |
           set -euo pipefail
-          bin="lcw"
           tag="${GITHUB_REF_NAME}"
           target="${{ matrix.target }}"
-          stage="${bin}-${tag}-${target}"
+          stage="lcw-${tag}-${target}"
           mkdir -p "dist/${stage}"
           cp README.md "dist/${stage}/" 2>/dev/null || true
+          ext=""
+          [[ "${target}" == *windows* ]] && ext=".exe"
+          for bin in lcw lcw-mcp; do
+            cp "target/${target}/release/${bin}${ext}" "dist/${stage}/"
+          done
           if [[ "${target}" == *windows* ]]; then
-            cp "target/${target}/release/${bin}.exe" "dist/${stage}/"
             ( cd dist && 7z a "${stage}.zip" "${stage}" >/dev/null )
             asset="dist/${stage}.zip"
           else
-            cp "target/${target}/release/${bin}" "dist/${stage}/"
             ( cd dist && tar -czf "${stage}.tar.gz" "${stage}" )
             asset="dist/${stage}.tar.gz"
           fi

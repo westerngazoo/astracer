@@ -5,7 +5,21 @@ codebase from its call graph, so an agent can jump to the exact lines it needs
 instead of reading whole files. Both return the same JSON (`"schema": 1`),
 built by one crate (`lcw-agent`) on top of `lcw-query`.
 
+## Install
+
+Download the release binaries; no Rust toolchain or local build needed:
+
+```bash
+scripts/install-lcw.sh            # latest release, into ~/.cargo/bin
+scripts/install-lcw.sh v0.2.0     # a given tag
+```
+
+It needs the GitHub CLI (`gh`) and puts `lcw` and `lcw-mcp` in
+`LCW_INSTALL_DIR` (default `~/.cargo/bin`).
+
 ## Build
+
+To work on Livewalk itself:
 
 ```bash
 cd /Users/goose/projects/livewalk

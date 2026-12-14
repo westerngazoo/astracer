@@ -1605,7 +1605,12 @@ fn run_advise(mut args: AdviseArgs, log_override: Option<&str>, out: Out) -> Res
         args.repo.path = dir;
     }
     let repo = load_repo(&args.repo, log_override)?;
-    let findings = lcw_agent::advise::advise_repo(&repo, &repo.graph, args.dimension.dimension());
+    let findings = lcw_agent::advise::advise_repo(
+        &repo,
+        &repo.graph,
+        repo.exclude,
+        args.dimension.dimension(),
+    );
     let excluded = !repo.exclude.is_empty();
     if args.json {
         let v = lcw_agent::fit_json(out.budget, |l| {

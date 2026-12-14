@@ -331,6 +331,34 @@ fn advise_ranks_located_findings() {
 }
 
 #[test]
+fn advise_exclude_tests_skips_oversized_test_files() {
+    let f = Fixture::new("advise-big");
+    let mut golden = String::new();
+    for i in 0..700 {
+        golden.push_str(&format!("#[test]\nfn case{i}() {{\n}}\n"));
+    }
+    std::fs::create_dir_all(f.repo.join("tests")).unwrap();
+    std::fs::write(f.repo.join("tests/golden.rs"), golden).unwrap();
+    let big = |v: &Value| -> Vec<String> {
+        v["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|x| x["kind"] == "big_file")
+            .map(|x| x["at"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    let (v, code) = f.json(&["advise", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(big(&v), vec!["tests/golden.rs:1"], "{v}");
+
+    let (v, code) = f.json(&["advise", "--json", "--exclude-tests"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(big(&v).is_empty(), "{v}");
+}
+
+#[test]
 fn api_lists_a_crates_re_exports_and_rejects_unknown_modules() {
     let f = Fixture::new("api");
     let geo = f.repo.join("crates/geo/src");

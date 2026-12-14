@@ -6,7 +6,9 @@
 //! them. Node ids are renumbered, so a filtered graph never mixes with ids
 //! taken from the unfiltered one.
 
-use lcw_core::{CodeGraph, GraphSnapshot, Node, NodeId, NodeKind};
+use std::path::Path;
+
+use lcw_core::{path_role, CodeGraph, GraphSnapshot, Node, NodeId, NodeKind, PathRole};
 
 /// Which kinds of non-shipping code to drop.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -39,6 +41,16 @@ impl Exclusions {
     pub fn drops(&self, node: &Node) -> bool {
         node.kind != NodeKind::External
             && ((self.tests && node.flags.is_test) || (self.examples && node.flags.is_example))
+    }
+
+    /// Whether the whole file at `rel` (relative to the repository root) is
+    /// dropped: a test file or directory, or an example / bench one.
+    pub fn drops_path(&self, rel: &Path) -> bool {
+        match path_role(rel) {
+            PathRole::Test => self.tests,
+            PathRole::Example => self.examples,
+            PathRole::Normal => false,
+        }
     }
 }
 
@@ -152,5 +164,20 @@ mod tests {
         assert_eq!(both.in_degree(p), 0);
 
         assert_eq!(exclude(g.clone(), Exclusions::none()).node_count(), 5);
+    }
+
+    #[test]
+    fn drops_test_and_example_files_by_path() {
+        let test = Path::new("crates/app/tests/golden.rs");
+        let bench = Path::new("crates/app/benches/load.rs");
+        let lib = Path::new("crates/app/src/lib.rs");
+        let both = Exclusions::tests(false);
+        assert!(both.drops_path(test));
+        assert!(both.drops_path(bench));
+        assert!(!both.drops_path(lib));
+        let keep_examples = Exclusions::tests(true);
+        assert!(keep_examples.drops_path(test));
+        assert!(!keep_examples.drops_path(bench));
+        assert!(!Exclusions::none().drops_path(test));
     }
 }

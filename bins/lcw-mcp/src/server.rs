@@ -299,8 +299,9 @@ impl Server {
                     })?,
                 };
                 let limit = opt_u64(args, "limit").map_or(25, |n| n as usize);
-                let findings = lcw_agent::advise::advise_repo(repo, g, dim);
-                let excluded = opt_bool(args, "exclude_tests").unwrap_or(false);
+                let ex = exclusions(args);
+                let findings = lcw_agent::advise::advise_repo(repo, g, ex, dim);
+                let excluded = !ex.is_empty();
                 Ok(lcw_agent::fit_json(budget, |l| {
                     lcw_agent::advise::advise_json(&findings, excluded, limit.min(l))
                 }))
@@ -360,11 +361,7 @@ impl Server {
                 },
             );
         }
-        let ex = if opt_bool(args, "exclude_tests").unwrap_or(false) {
-            Exclusions::tests(opt_bool(args, "keep_examples").unwrap_or(false))
-        } else {
-            Exclusions::none()
-        };
+        let ex = exclusions(args);
         let loaded = self.repos.get_mut(&key).expect("inserted above");
         if !ex.is_empty() && !loaded.filtered.contains_key(&ex) {
             let g = lcw_query::exclude(loaded.repo.graph.clone(), ex);
@@ -444,6 +441,15 @@ fn opt_u64(args: &Value, key: &str) -> Option<u64> {
 
 fn opt_bool(args: &Value, key: &str) -> Option<bool> {
     args.get(key).and_then(Value::as_bool)
+}
+
+/// What `exclude_tests` / `keep_examples` drop from the graph.
+fn exclusions(args: &Value) -> Exclusions {
+    if opt_bool(args, "exclude_tests").unwrap_or(false) {
+        Exclusions::tests(opt_bool(args, "keep_examples").unwrap_or(false))
+    } else {
+        Exclusions::none()
+    }
 }
 
 /// Tool definitions: name, description and JSON Schema for the arguments.

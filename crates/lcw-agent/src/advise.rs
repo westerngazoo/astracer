@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 
 use lcw_analysis::perf::{blocking_levels, Blocking};
 use lcw_core::{AnalysisReport, CodeGraph, Diagnostic, NodeId, NodeKind, Severity};
-use lcw_query::{CrateUsage, CrateView};
+use lcw_query::{CrateUsage, CrateView, Exclusions};
 use serde_json::{json, Map, Value};
 
 use crate::json::{at, put_list, site, with_schema};
@@ -69,7 +69,8 @@ pub struct Finding {
     pub weight: u64,
 }
 
-/// Thresholds; defaults suit a mid-size workspace.
+/// Thresholds (defaults suit a mid-size workspace) and what was left out of
+/// the graph.
 #[derive(Debug, Clone, Copy)]
 pub struct AdviseOptions {
     /// Distinct callers that make an I/O-reaching function a hot path.
@@ -82,6 +83,9 @@ pub struct AdviseOptions {
     pub big_file_lines: u64,
     /// Sites listed per aggregated finding.
     pub max_sites: usize,
+    /// Code already dropped from the graph (`--exclude-tests`). The file
+    /// table stays whole, so whole files it drops are skipped here too.
+    pub exclude: Exclusions,
 }
 
 impl Default for AdviseOptions {
@@ -92,13 +96,20 @@ impl Default for AdviseOptions {
             god_lines: 1500,
             big_file_lines: 2000,
             max_sites: 8,
+            exclude: Exclusions::none(),
         }
     }
 }
 
 /// Re-run the lenses on `graph` (cached graphs carry no diagnostics, and a
-/// filtered graph needs its own) and return its findings for `dim`.
-pub fn advise_repo(repo: &Repo, graph: &CodeGraph, dim: Option<Dimension>) -> Vec<Finding> {
+/// filtered graph needs its own) and return its findings for `dim`. `exclude`
+/// is what was dropped from `graph`.
+pub fn advise_repo(
+    repo: &Repo,
+    graph: &CodeGraph,
+    exclude: Exclusions,
+    dim: Option<Dimension>,
+) -> Vec<Finding> {
     let report = repo.engine().report_for(graph.clone());
     let view = crate::crates::crate_view_of(repo, graph);
     filter(
@@ -107,7 +118,10 @@ pub fn advise_repo(repo: &Repo, graph: &CodeGraph, dim: Option<Dimension>) -> Ve
             graph,
             &report,
             view.as_ref(),
-            &AdviseOptions::default(),
+            &AdviseOptions {
+                exclude,
+                ..AdviseOptions::default()
+            },
         ),
         dim,
     )
@@ -128,7 +142,7 @@ pub fn advise(
     per_diagnostic(graph, &report.diagnostics, opts, &mut out);
     hot_paths(repo, graph, opts, &mut out);
     god_types(graph, &lines, opts, &mut out);
-    big_files(graph, &lines, opts, &mut out);
+    big_files(repo, graph, &lines, opts, &mut out);
     if let Some(v) = crates {
         crate_findings(v, &mut out);
     }
@@ -495,7 +509,14 @@ fn god_types(graph: &CodeGraph, lines: &[u64], opts: &AdviseOptions, out: &mut V
 }
 
 /// P2: single files large enough to dominate recompiles and reviews.
-fn big_files(graph: &CodeGraph, lines: &[u64], opts: &AdviseOptions, out: &mut Vec<Finding>) {
+fn big_files(
+    repo: &Repo,
+    graph: &CodeGraph,
+    lines: &[u64],
+    opts: &AdviseOptions,
+    out: &mut Vec<Finding>,
+) {
+    let base = crate::repo_dir(&repo.root);
     let mut fns_per_file: HashMap<u32, usize> = HashMap::new();
     for n in graph.nodes() {
         if n.kind != NodeKind::External {
@@ -504,7 +525,11 @@ fn big_files(graph: &CodeGraph, lines: &[u64], opts: &AdviseOptions, out: &mut V
     }
     for (fid, path) in graph.files() {
         let len = lines.get(fid.0 as usize).copied().unwrap_or(0);
-        if len < opts.big_file_lines {
+        if len < opts.big_file_lines
+            || opts
+                .exclude
+                .drops_path(path.strip_prefix(&base).unwrap_or(path))
+        {
             continue;
         }
         let shown = lcw_core::display_path(path);

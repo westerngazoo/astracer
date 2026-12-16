@@ -144,11 +144,14 @@ jobs:
         working-directory: apps/desktop/src-tauri
         run: cargo tauri build
 
+      # Match the app's own `<product>_<version>_amd64.AppImage` by name: a
+      # bare `*.AppImage` also picks up the linuxdeploy tools Tauri downloads
+      # to build it.
       - name: Upload desktop bundles to release
         uses: softprops/action-gh-release@v3
         with:
           fail_on_unmatched_files: false
           files: |
-            apps/desktop/src-tauri/target/release/bundle/**/*.AppImage
-            apps/desktop/src-tauri/target/release/bundle/**/*.deb
-            apps/desktop/src-tauri/target/release/bundle/**/*.rpm
+            apps/desktop/src-tauri/target/release/bundle/appimage/*_amd64.AppImage
+            apps/desktop/src-tauri/target/release/bundle/deb/*.deb
+            apps/desktop/src-tauri/target/release/bundle/rpm/*.rpm

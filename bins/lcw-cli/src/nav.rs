@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 use lcw_core::{display_path, CodeGraph, NodeId, NodeKind};
 use lcw_query::{
     edge_kind_str, kind_str, CallRef, CallTreeNode, Direction, EntryKind, EntryPoint, Impact,
-    Lookup, NodeCard, Outline, OutlineNode,
+    Lookup, NodeCard, Outline, OutlineNode, Walkthrough,
 };
 
 /// `file:line` for a node, or `<external>`.
@@ -437,6 +437,58 @@ fn write_call_node(
 }
 
 // ---------------------------------------------------------------------------
+// walk
+// ---------------------------------------------------------------------------
+
+/// The `walk` text view: one numbered line per step (at most `limit`),
+/// indented by depth, as `N. name  def  @ call site`, with the calls folded
+/// into it on the next line.
+pub fn format_walk(graph: &CodeGraph, w: &Walkthrough, limit: usize) -> String {
+    let mut out = format!(
+        "walk from {}   [{}]  {} step(s)\n",
+        graph.node(w.root).qualified_name,
+        location(graph, w.root),
+        w.steps.len()
+    );
+    for (i, st) in w.steps.iter().enumerate().take(limit) {
+        let pad = "  ".repeat(st.depth as usize + 1);
+        let via = st
+            .via
+            .and_then(|v| site_list(graph, &[v], true))
+            .map(|s| format!("  @ {s}"))
+            .unwrap_or_default();
+        let _ = writeln!(
+            out,
+            "{pad}{}. {}   [{}]{via}",
+            i + 1,
+            graph.node(st.id).qualified_name,
+            location(graph, st.id)
+        );
+        if !st.folded.is_empty() || st.folded_external > 0 {
+            let names: Vec<&str> = st
+                .folded
+                .iter()
+                .map(|&f| graph.node(f).name.as_str())
+                .collect();
+            let ext = match st.folded_external {
+                0 => String::new(),
+                n if names.is_empty() => format!("{n} external"),
+                n => format!(" (+{n} external)"),
+            };
+            let _ = writeln!(out, "{pad}   also calls: {}{ext}", names.join(", "));
+        }
+    }
+    let more = w.steps.len().saturating_sub(limit) + w.cut;
+    if more > 0 {
+        let _ = writeln!(
+            out,
+            "  ... +{more} more step(s) (raise --max-steps or --depth)"
+        );
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
 // impact
 // ---------------------------------------------------------------------------
 
@@ -604,6 +656,29 @@ mod tests {
         g.add_edge(run, step, edge(11));
         g.add_edge(run, step, edge(12));
         g
+    }
+
+    #[test]
+    fn walk_text_numbers_steps_with_sites_and_folds() {
+        let mut g = graph();
+        let main = g.node_by_qualified("app::main").unwrap();
+        let run = g.node_by_qualified("app::core::run").unwrap();
+        g.node_mut(run).stats.lines_of_code = 10;
+        let f = g.intern_file("src/lib.rs");
+        let drop_fn = g.add_node(Node::external("std::mem::drop"));
+        g.add_edge(
+            run,
+            drop_fn,
+            Edge::new(EdgeKind::Unresolved, SourceSpan::new(f, 13, 0, 13, 2)),
+        );
+        let w = lcw_query::walkthrough(&g, main, &lcw_query::WalkOptions::default()).unwrap();
+        let text = format_walk(&g, &w, 10);
+        assert!(text.starts_with("walk from app::main   [src/lib.rs:1]  2 step(s)\n"));
+        assert!(text.contains("  1. app::main   [src/lib.rs:1]\n"));
+        assert!(text.contains("    2. app::core::run   [src/lib.rs:10]  @ lib.rs:2\n"));
+        assert!(text.contains("       also calls: step (+1 external)\n"));
+        assert!(!text.contains("more step"));
+        assert!(format_walk(&g, &w, 1).contains("... +1 more step(s)"));
     }
 
     #[test]

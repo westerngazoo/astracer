@@ -2,7 +2,7 @@
 //!
 //! A standalone front end over `lcw-engine`, driven by `livewalk.toml`
 //! (Manifesto: CLI guided by config files). The navigation commands
-//! (`explain`, `flow`, `outline`, `entries`, `calls`, `callers`, `impact`,
+//! (`explain`, `flow`, `outline`, `entries`, `calls`, `callers`, `impact`, `walk`,
 //! `span`, `search`) are thin renderers over `lcw-query`, the same traversal
 //! code the viewers use; their `--json` is the schema-1 contract from
 //! `lcw-agent`, shared with the `lcw-mcp` server.
@@ -125,6 +125,10 @@ enum Command {
     /// Blast radius: transitive callers up to `--depth`, with counts per
     /// depth, files touched and entry points reached.
     Impact(ImpactArgs),
+    /// Guided walkthrough: the route a symbol runs, one step per function in
+    /// the order the code calls them; externals, repeats and trivial leaves
+    /// are folded into the step that calls them.
+    Walk(WalkArgs),
     /// Exact definition range `file:start-end` (attributes and docs
     /// included); `--code` prints just those lines.
     Span(SpanArgs),
@@ -369,6 +373,27 @@ struct ImpactArgs {
     /// Max callers / entry points listed in the text view.
     #[arg(long, default_value_t = 50)]
     limit: usize,
+
+    /// Emit JSON.
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Debug, Args)]
+struct WalkArgs {
+    /// Symbol to start from (substring of a qualified name).
+    symbol: String,
+
+    #[command(flatten)]
+    repo: RepoArgs,
+
+    /// Most steps on the route, the start included.
+    #[arg(long, default_value_t = 40)]
+    max_steps: usize,
+
+    /// How many call levels below the start to follow.
+    #[arg(long, default_value_t = 6)]
+    depth: u32,
 
     /// Emit JSON.
     #[arg(long)]
@@ -766,6 +791,7 @@ fn run(cli: Cli) -> Result<()> {
         Command::Calls(args) => run_calls(args, log, out),
         Command::Callers(args) => run_callers(args, log, out),
         Command::Impact(args) => run_impact(args, log, out),
+        Command::Walk(args) => run_walk(args, log, out),
         Command::Span(args) => run_span(args, log, out),
         Command::Search(args) => run_search(args, log, out),
         Command::Symbols(args) => run_symbols(args, log, out),
@@ -1269,6 +1295,35 @@ fn run_impact(args: ImpactArgs, log_override: Option<&str>, out: Out) -> Result<
         print!(
             "{}",
             lcw_agent::fit_text(out.budget, args.limit, |l| nav::format_impact(g, &imp, l))
+        );
+    }
+    Ok(())
+}
+
+fn run_walk(args: WalkArgs, log_override: Option<&str>, out: Out) -> Result<()> {
+    let repo = load_repo(&args.repo, log_override)?;
+    let g = &repo.graph;
+    let root = find_symbol(g, &args.symbol, args.json, out)?;
+    let opts = lcw_query::WalkOptions {
+        max_steps: args.max_steps,
+        max_depth: args.depth,
+        ..Default::default()
+    };
+    let walk = lcw_query::walkthrough(g, root, &opts).with_context(|| {
+        format!(
+            "{} is external: no code to walk",
+            g.node(root).qualified_name
+        )
+    })?;
+    if args.json {
+        let v = lcw_agent::fit_json(out.budget, |l| aj::walk(g, &walk, l));
+        out.print_json(&v)?;
+    } else {
+        print!(
+            "{}",
+            lcw_agent::fit_text(out.budget, walk.steps.len(), |l| nav::format_walk(
+                g, &walk, l
+            ))
         );
     }
     Ok(())

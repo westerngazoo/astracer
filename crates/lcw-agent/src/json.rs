@@ -11,6 +11,7 @@ use lcw_core::{display_path, CodeGraph, NodeId, NodeKind, SourceSpan};
 use lcw_query::{
     edge_kind_str, kind_str, CallRef, CallTreeNode, Direction, EntryFlow, EntryKind, EntryPoint,
     FileSymbol, FlowPaths, Impact, Lookup, Outline, OutlineNode, PublicApi, SymbolSpan,
+    Walkthrough,
 };
 use serde_json::{json, Map, Value};
 
@@ -239,6 +240,53 @@ pub fn impact(graph: &CodeGraph, imp: &Impact, limit: usize) -> Value {
         })
         .collect();
     put_list(&mut o, "callers", callers, limit);
+    with_schema(Value::Object(o))
+}
+
+/// `walk`: the guided route from an entry, in reading order. `parent` is the
+/// index in `steps` of the step that calls this one; `folded` lists calls made
+/// there that are not steps (earlier steps, trivial leaves) and
+/// `folded_external` counts external calls left out. `cut` counts steps past
+/// `max_steps`; `steps_more` those past `limit`.
+pub fn walk(graph: &CodeGraph, w: &Walkthrough, limit: usize) -> Value {
+    let mut o = Map::new();
+    o.insert("symbol".into(), symbol(graph, w.root));
+    let steps = w
+        .steps
+        .iter()
+        .map(|st| {
+            let mut r = Map::new();
+            r.insert(
+                "qualified_name".into(),
+                json!(graph.node(st.id).qualified_name),
+            );
+            r.insert("kind".into(), json!(kind_str(graph.node(st.id).kind)));
+            r.insert("at".into(), json!(at(graph, st.id)));
+            r.insert("depth".into(), json!(st.depth));
+            if let Some(p) = st.parent {
+                r.insert("parent".into(), json!(p));
+            }
+            if let Some(s) = st.via.and_then(|v| site(graph, v)) {
+                r.insert("site".into(), json!(s));
+            }
+            if !st.folded.is_empty() {
+                let names: Vec<&str> = st
+                    .folded
+                    .iter()
+                    .map(|&f| graph.node(f).qualified_name.as_str())
+                    .collect();
+                r.insert("folded".into(), json!(names));
+            }
+            if st.folded_external > 0 {
+                r.insert("folded_external".into(), json!(st.folded_external));
+            }
+            Value::Object(r)
+        })
+        .collect();
+    put_list(&mut o, "steps", steps, limit);
+    if w.cut > 0 {
+        o.insert("cut".into(), json!(w.cut));
+    }
     with_schema(Value::Object(o))
 }
 
@@ -739,6 +787,47 @@ mod tests {
             "app::core::step"
         );
         assert_eq!(root["children_more"], 3);
+    }
+
+    #[test]
+    fn walk_json_lists_steps_with_parents_and_folds() {
+        let mut g = graph();
+        let main = g.node_by_qualified("app::main").unwrap();
+        for qn in ["app::core::run", "app::core::step"] {
+            let id = g.node_by_qualified(qn).unwrap();
+            g.node_mut(id).stats.lines_of_code = 10;
+        }
+        let run = g.node_by_qualified("app::core::run").unwrap();
+        let f = g.intern_file("src/lib.rs");
+        let ext = g.add_node(Node::external("std::mem::drop"));
+        g.add_edge(
+            run,
+            ext,
+            Edge::new(EdgeKind::Unresolved, SourceSpan::new(f, 13, 0, 13, 2)),
+        );
+        let w = lcw_query::walkthrough(&g, main, &lcw_query::WalkOptions::default()).unwrap();
+        let v = walk(&g, &w, 10);
+        assert_eq!(v["schema"], 1);
+        assert_eq!(v["symbol"]["qualified_name"], "app::main");
+        let steps = v["steps"].as_array().unwrap();
+        assert_eq!(steps.len(), 3);
+        assert!(steps[0].get("parent").is_none());
+        assert_eq!(steps[0]["folded"].as_array().unwrap().len(), 5);
+        assert_eq!(steps[1]["folded_external"], 1);
+        assert!(steps[2].get("folded_external").is_none());
+        assert_eq!(steps[2]["qualified_name"], "app::core::step");
+        assert_eq!(steps[2]["parent"], 1);
+        assert_eq!(steps[2]["site"], "src/lib.rs:11");
+        assert!(v.get("cut").is_none());
+
+        let short = walk(&g, &w, 1);
+        assert_eq!(short["steps_more"], 2);
+        let opts = lcw_query::WalkOptions {
+            max_steps: 2,
+            ..Default::default()
+        };
+        let cut = lcw_query::walkthrough(&g, main, &opts).unwrap();
+        assert_eq!(walk(&g, &cut, 10)["cut"], 1);
     }
 
     #[test]

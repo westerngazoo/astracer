@@ -165,6 +165,23 @@ impl Server {
                     .ok_or_else(|| ToolError(json::error("failed", "symbol out of range")))?;
                 Ok(lcw_agent::fit_json(budget, |l| json::impact(g, &imp, l)))
             }
+            "walk" => {
+                let id = find(g, req_str(args, "symbol")?)?;
+                let defaults = lcw_query::WalkOptions::default();
+                let opts = lcw_query::WalkOptions {
+                    max_steps: opt_u64(args, "max_steps")
+                        .map_or(defaults.max_steps, |n| n as usize),
+                    max_depth: opt_u64(args, "depth").map_or(defaults.max_depth, |d| d as u32),
+                    ..defaults
+                };
+                let walk = lcw_query::walkthrough(g, id, &opts).ok_or_else(|| {
+                    ToolError(json::error(
+                        "external",
+                        "symbol is external: no code to walk",
+                    ))
+                })?;
+                Ok(lcw_agent::fit_json(budget, |l| json::walk(g, &walk, l)))
+            }
             "span" => {
                 let id = find(g, req_str(args, "symbol")?)?;
                 let s = lcw_query::span(g, id).ok_or_else(|| {
@@ -385,7 +402,7 @@ fn initialize(params: &Value) -> Value {
         "protocolVersion": version,
         "capabilities": { "tools": { "listChanged": false } },
         "serverInfo": { "name": "lcw-mcp", "version": env!("CARGO_PKG_VERSION") },
-        "instructions": "Livewalk call-graph navigation. Prefer `span` (exact file:start-end of a definition) and `explain` (callers/callees with call sites) over reading whole files; use `impact` before changing a function, `search_symbol` when unsure of a name, `crates` for the workspace's crate structure, `api` for what a crate or module exposes (start here in a facade crate), `advise` (with `exclude_tests: true`) for ranked improvement findings. Every tool takes `repo` (absolute path). Results are schema-1 JSON; lists cut by the token budget carry `<list>_more: N`.",
+        "instructions": "Livewalk call-graph navigation. Prefer `span` (exact file:start-end of a definition) and `explain` (callers/callees with call sites) over reading whole files; use `impact` before changing a function, `walk` to follow a process end to end, `search_symbol` when unsure of a name, `crates` for the workspace's crate structure, `api` for what a crate or module exposes (start here in a facade crate), `advise` (with `exclude_tests: true`) for ranked improvement findings. Every tool takes `repo` (absolute path). Results are schema-1 JSON; lists cut by the token budget carry `<list>_more: N`.",
     })
 }
 
@@ -493,6 +510,12 @@ fn tool_list() -> Vec<Value> {
             "impact",
             "Blast radius before a change: transitive callers up to `depth` (default 3) with counts per depth, files touched, entry points reached, and file:line + call site per caller.",
             json!({ "symbol": symbol, "depth": { "type": "integer", "minimum": 1 } }),
+            &["symbol"],
+        ),
+        tool(
+            "walk",
+            "Guided walkthrough from a symbol: the route the code runs as ordered `steps` (one per function, in call order), each with `at`, `depth`, `parent` (index of its caller step) and `site`; repeats and trivial leaves are listed in the caller's `folded`, and external calls only counted in `folded_external`. `cut` counts steps past `max_steps` (default 40). Read a process end to end, then `span` the steps you need.",
+            json!({ "symbol": symbol, "max_steps": { "type": "integer", "minimum": 1 }, "depth": { "type": "integer", "minimum": 1, "description": "Call levels to follow (default 6)." } }),
             &["symbol"],
         ),
         tool(

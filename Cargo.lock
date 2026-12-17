@@ -1487,7 +1487,7 @@ checksum = "bbd2bcb4c963f2ddae06a2efc7e9f3591312473c50c6685e1f298068316e66fe"
 
 [[package]]
 name = "lcw-adapter-cpp"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "lcw-core",
  "serde_json",
@@ -1497,7 +1497,7 @@ dependencies = [
 
 [[package]]
 name = "lcw-adapter-go"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "criterion",
  "insta",
@@ -1509,7 +1509,7 @@ dependencies = [
 
 [[package]]
 name = "lcw-adapter-py"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "criterion",
  "insta",
@@ -1521,7 +1521,7 @@ dependencies = [
 
 [[package]]
 name = "lcw-adapter-ra"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "lcw-core",
  "ra_ap_base_db",
@@ -1535,7 +1535,7 @@ dependencies = [
 
 [[package]]
 name = "lcw-adapter-treesitter"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "criterion",
  "insta",
@@ -1547,7 +1547,7 @@ dependencies = [
 
 [[package]]
 name = "lcw-adapter-ts"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "criterion",
  "insta",
@@ -1559,7 +1559,7 @@ dependencies = [
 
 [[package]]
 name = "lcw-agent"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "lcw-analysis",
@@ -1572,7 +1572,7 @@ dependencies = [
 
 [[package]]
 name = "lcw-analysis"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "lcw-config",
  "lcw-core",
@@ -1581,7 +1581,7 @@ dependencies = [
 
 [[package]]
 name = "lcw-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1601,7 +1601,7 @@ dependencies = [
 
 [[package]]
 name = "lcw-config"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "lcw-core",
  "serde",
@@ -1611,7 +1611,7 @@ dependencies = [
 
 [[package]]
 name = "lcw-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "petgraph",
  "serde",
@@ -1621,7 +1621,7 @@ dependencies = [
 
 [[package]]
 name = "lcw-desktop-api"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "lcw-agent",
  "lcw-config",
@@ -1634,7 +1634,7 @@ dependencies = [
 
 [[package]]
 name = "lcw-engine"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ignore",
  "lcw-adapter-cpp",
@@ -1657,7 +1657,7 @@ dependencies = [
 
 [[package]]
 name = "lcw-graph-store"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "lcw-core",
  "rusqlite",
@@ -1668,7 +1668,7 @@ dependencies = [
 
 [[package]]
 name = "lcw-layout"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytemuck",
  "criterion",
@@ -1681,7 +1681,7 @@ dependencies = [
 
 [[package]]
 name = "lcw-mcp"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "lcw-agent",
@@ -1695,7 +1695,7 @@ dependencies = [
 
 [[package]]
 name = "lcw-query"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "lcw-core",
  "serde",
@@ -1704,7 +1704,7 @@ dependencies = [
 
 [[package]]
 name = "lcw-render"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytemuck",
  "font8x8",
@@ -1725,7 +1725,7 @@ dependencies = [
 
 [[package]]
 name = "lcw-suggest"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "lcw-config",
  "lcw-core",
@@ -1733,7 +1733,7 @@ dependencies = [
 
 [[package]]
 name = "lcw-telemetry"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "tracing",
  "tracing-subscriber",
@@ -5242,7 +5242,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "yoke"

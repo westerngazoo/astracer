@@ -23,5 +23,6 @@ cómo se usa). Aquí se explica el razonamiento, con ejemplos del código real.
 
 1. [Cómo corre Livewalk](01-como-corre.md): del comando al resultado, los
    dos cachés, y por qué el grafo y las consultas viven donde viven.
-2. *(pendiente)* La caminata guiada: lo que enseñó construir `Walkthrough`
-   (un solo punto de decisión, tipos que no dejan estados repetidos).
+2. [La caminata guiada](02-caminata-guiada.md): lo que enseñó construir
+   `Walkthrough` (un solo punto de decisión, el dato limpio desde el origen,
+   y lo que quedó sin resolver).

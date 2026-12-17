@@ -54,6 +54,7 @@ fn initialize_list_and_call_tools_over_stdio() {
             "impact",
             json!({ "repo": repo_s, "symbol": "helper", "exclude_tests": true }),
         ),
+        call(10, "walk", json!({ "repo": repo_s, "symbol": "twice" })),
     ];
     {
         let stdin = child.stdin.as_mut().unwrap();
@@ -69,7 +70,7 @@ fn initialize_list_and_call_tools_over_stdio() {
         .collect();
     assert!(child.wait().unwrap().success());
     // The notification gets no reply.
-    assert_eq!(replies.len(), 9, "{replies:#?}");
+    assert_eq!(replies.len(), 10, "{replies:#?}");
     let by_id = |id: u64| replies.iter().find(|r| r["id"] == id).unwrap();
     let tool_json = |id: u64| -> (Value, bool) {
         let r = &by_id(id)["result"];
@@ -105,6 +106,7 @@ fn initialize_list_and_call_tools_over_stdio() {
         "api",
         "cfg",
         "advise",
+        "walk",
     ] {
         assert!(tools.contains(&want), "missing tool {want}");
     }
@@ -161,6 +163,22 @@ fn initialize_list_and_call_tools_over_stdio() {
     );
     assert_eq!(flow["entry_kind"], "root");
     assert_eq!(flow["hops"], 2);
+
+    let (walk, err) = tool_json(10);
+    assert!(!err, "{walk}");
+    // twice -> inc -> helper; the 3-line leaf `helper` folds into `inc`.
+    let steps = walk["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 2, "{walk}");
+    assert!(steps[1]["qualified_name"]
+        .as_str()
+        .unwrap()
+        .ends_with("inc"));
+    assert_eq!(steps[1]["parent"], 0);
+    assert!(steps[1]["site"]
+        .as_str()
+        .unwrap()
+        .ends_with("src/lib.rs:11"));
+    assert!(steps[1]["folded"][0].as_str().unwrap().ends_with("helper"));
 
     let _ = std::fs::remove_dir_all(repo.parent().unwrap());
 }

@@ -32,7 +32,9 @@ use lcw_core::{
 };
 
 pub use discover::{discover_files, read_sources};
-pub use languages::{discover_languages, language_extensions};
+pub use languages::{
+    discover_languages, language_extensions, scan_languages, tally, verdict, LanguageScan, Verdict,
+};
 pub use workspace::discover_crates;
 
 /// Errors surfaced by the engine.

@@ -33,6 +33,7 @@ Binaries: `target/release/lcw` and `target/release/lcw-mcp`.
 
 | Question | CLI | MCP tool |
 |---|---|---|
+| Does `lcw` understand this repo at all? (ask first) | `lcw languages --check` | `languages` |
 | Exactly which lines define `X`? (to read or edit only those) | `lcw span X` / `--code` | `span` |
 | What is `X`, who calls it, what does it call? | `lcw explain X --json` | `explain` |
 | Who calls `X`, and on which line? | `lcw callers X` | `callers` |
@@ -46,6 +47,26 @@ Binaries: `target/release/lcw` and `target/release/lcw-mcp`.
 | What should I improve first? | `lcw advise --exclude-tests --json` | `advise` |
 | What does this crate expose? Where do I start in a facade crate? | `lcw api garust --json` | `api` |
 | What paths does this function take (branches, loops, early returns, `?`)? | `lcw cfg "Engine::analyze" --json` | `cfg` |
+
+### Is the language supported?
+
+`lcw` reads Rust, TypeScript, Python, Go and C++, one language per run. Ask
+before relying on it:
+
+```sh
+lcw languages --check   # supported: rust (31 files); unsupported: java (412 files)
+```
+
+Exit **0**: at least one supported language has files, use `lcw`. Exit **3**:
+none does, so `lcw` cannot help here; use the normal flow (read files, grep).
+Exit 2 keeps its meaning (ambiguous or unknown symbol), exit 1 is any other
+failure. `lcw languages --json` gives `{"schema":1,"supported":[{"id","label","files"}],
+"unsupported":[{"ext","files"}],"default":"rust"}`; the plain output lists only
+supported languages and never claims the default one when nothing is found. In
+a mixed repo `unsupported` shows what stays uncovered. A query that finds no
+files for its language also exits 3 and names what is there (use `--language`
+to pick another). `lcw languages --choices` keeps the old `[{"id","label"}]`
+format the editor pickers use; agents should not use it.
 
 A good loop before editing a function: `search` (if unsure of the name), then
 `span` to get `file:start-end`, `explain` for its neighbours, and `impact`
@@ -120,8 +141,14 @@ keeps each repo's graph in memory and re-checks source mtimes at most every
 2 seconds, so repeated questions are answered from memory. Paths in results
 are absolute. Set `LCW_MCP_LOG=info` to log tool timings to stderr.
 
-Tools: `explain`, `callers`, `callees`, `impact`, `span`, `flow`, `outline`,
+Tools: `languages` (`{repo}` only; the same JSON as `lcw languages --json`),
+`explain`, `callers`, `callees`, `impact`, `span`, `flow`, `outline`,
 `entries`, `search_symbol`, `crates`, `api`, `cfg`, `advise`.
+
+When a tool finds no files for its language it fails with the
+`unsupported_language` error: `{"error":"unsupported_language","message",
+"supported":[…],"unsupported":[…]}`. Empty `supported` means read files
+instead; otherwise retry with `language`.
 
 `crates` (CLI `lcw crates [--json]`) is the Cargo workspace view: per crate
 `lines`, `functions`, `deps`, `dependents`, `rebuild` (crates recompiled when
@@ -215,7 +242,7 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' '{"js
 Paste into a project's `AGENTS.md` / `CLAUDE.md` / Cursor rule:
 
 ```text
-Before reading a whole source file, locate code with Livewalk:
+Before reading a whole source file, check `lcw languages --check`: exit 0, locate code with Livewalk below; exit 3, lcw does not support this repo, use the normal flow (read files, grep).
 - `lcw span <symbol>` gives file:start-end; read only that range.
 - `lcw explain <symbol> --json` gives callers/callees with call sites.
 - `lcw impact <symbol>` before changing a function's behavior or signature.

@@ -88,6 +88,19 @@ impl std::fmt::Display for Reported {
 
 impl std::error::Error for Reported {}
 
+/// The repository has no language `lcw` supports (already reported on
+/// stdout): exit 3, which means "use the normal flow", not "try again".
+#[derive(Debug)]
+struct NoSupportedLanguage;
+
+impl std::fmt::Display for NoSupportedLanguage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("no supported language")
+    }
+}
+
+impl std::error::Error for NoSupportedLanguage {}
+
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Analyze a repository and emit a report or graph.
@@ -143,7 +156,8 @@ enum Command {
     ViewData(host_cmd::ViewDataArgs),
     /// Source lines around a span, as the UI's Code tab shows them.
     Snippet(host_cmd::SnippetArgs),
-    /// Fast-mode languages detected in a repository (by file extension).
+    /// Which languages a repository holds, supported or not (by file
+    /// extension). `--check` exits 3 when `lcw` cannot read the repository.
     Languages(host_cmd::LanguagesArgs),
     /// The LLM prompt for explaining a function, from an `ExplainContext`
     /// JSON on stdin (the UI's Explain button, for hosts that call the LLM).
@@ -765,11 +779,35 @@ fn main() -> ExitCode {
     match run(Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) if e.is::<Reported>() => ExitCode::from(2),
+        Err(e) if e.is::<NoSupportedLanguage>() => ExitCode::from(3),
+        Err(e) if report_unsupported_language(&e) => ExitCode::from(3),
         Err(e) => {
             eprintln!("Error: {e:?}");
             ExitCode::FAILURE
         }
     }
+}
+
+/// A query that found no files for its language: say what the repository
+/// holds instead (stderr) so the caller can pick `--language` or fall back to
+/// reading files. `false` for every other error.
+fn report_unsupported_language(e: &anyhow::Error) -> bool {
+    let Some((root, scan)) = lcw_agent::unsupported_language_scan(e) else {
+        return false;
+    };
+    eprintln!(
+        "Error: no source files for the selected language under {}\n{}",
+        root.display(),
+        scan.describe()
+    );
+    if lcw_engine::verdict(&scan) == lcw_engine::Verdict::Supported {
+        eprintln!("hint: pass --language <id> to analyze one of the supported languages above");
+    } else {
+        eprintln!(
+            "hint: lcw does not support this repository; use the normal flow (read files, grep)"
+        );
+    }
+    true
 }
 
 fn run(cli: Cli) -> Result<()> {

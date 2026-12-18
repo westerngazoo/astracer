@@ -44,6 +44,9 @@ struct ToolError(Value);
 
 impl From<anyhow::Error> for ToolError {
     fn from(e: anyhow::Error) -> Self {
+        if let Some((root, scan)) = lcw_agent::unsupported_language_scan(&e) {
+            return ToolError(json::unsupported_language(&root.to_string_lossy(), &scan));
+        }
         ToolError(json::error("failed", &format!("{e:#}")))
     }
 }
@@ -127,6 +130,9 @@ impl Server {
             Some(b) => Some(b as usize),
             None => Some(DEFAULT_BUDGET),
         };
+        if name == "languages" {
+            return languages_tool(args);
+        }
         let (repo, g) = self.repo(args)?;
         let root = repo.root.to_string_lossy().into_owned();
         match name {
@@ -393,6 +399,21 @@ impl Server {
     }
 }
 
+/// `languages`: what the repo holds, supported or not. Needs no graph, so it
+/// answers before (and without) any analysis.
+fn languages_tool(args: &Value) -> ToolResult {
+    let path = req_str(args, "repo")?;
+    let root = PathBuf::from(path)
+        .canonicalize()
+        .map_err(|e| ToolError(json::error("bad_argument", &format!("repo {path:?}: {e}"))))?;
+    let scan = lcw_engine::scan_languages(&root).map_err(anyhow::Error::from)?;
+    let default = lcw_config::Config::resolve(None, &root).map_err(anyhow::Error::from)?;
+    Ok(json::languages(
+        &scan,
+        default.adapter.language.cache_suffix(),
+    ))
+}
+
 fn initialize(params: &Value) -> Value {
     let version = params
         .get("protocolVersion")
@@ -402,7 +423,7 @@ fn initialize(params: &Value) -> Value {
         "protocolVersion": version,
         "capabilities": { "tools": { "listChanged": false } },
         "serverInfo": { "name": "lcw-mcp", "version": env!("CARGO_PKG_VERSION") },
-        "instructions": "Livewalk call-graph navigation. Prefer `span` (exact file:start-end of a definition) and `explain` (callers/callees with call sites) over reading whole files; use `impact` before changing a function, `walk` to follow a process end to end, `search_symbol` when unsure of a name, `crates` for the workspace's crate structure, `api` for what a crate or module exposes (start here in a facade crate), `advise` (with `exclude_tests: true`) for ranked improvement findings. Every tool takes `repo` (absolute path). Results are schema-1 JSON; lists cut by the token budget carry `<list>_more: N`.",
+        "instructions": "Livewalk call-graph navigation. Call `languages` first when unsure the repo's language is supported (`supported: []` means read files instead). Prefer `span` (exact file:start-end of a definition) and `explain` (callers/callees with call sites) over reading whole files; use `impact` before changing a function, `walk` to follow a process end to end, `search_symbol` when unsure of a name, `crates` for the workspace's crate structure, `api` for what a crate or module exposes (start here in a facade crate), `advise` (with `exclude_tests: true`) for ranked improvement findings. Every tool takes `repo` (absolute path). Results are schema-1 JSON; lists cut by the token budget carry `<list>_more: N`.",
     })
 }
 
@@ -488,6 +509,15 @@ fn tool_list() -> Vec<Value> {
         })
     };
     vec![
+        json!({
+            "name": "languages",
+            "description": "Call this first: does `lcw` understand this repo? Returns `supported` (languages with files), `unsupported` (source extensions with no adapter, e.g. java) and `default`. `supported: []` means do not use the other tools here, read files and grep instead. When another tool finds no files for its language it answers the `unsupported_language` error with the same lists.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "repo": { "type": "string", "description": "Absolute path to the repository root." } },
+                "required": ["repo"],
+            },
+        }),
         tool(
             "explain",
             "One symbol's card: definition location and span, metrics, direct callers and callees with call sites.",

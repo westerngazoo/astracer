@@ -620,8 +620,12 @@ fn snippet_languages_and_explain_prompt() {
     let missing = f.lcw(&["snippet", "nope.rs", "1", "1", "--repo-root", &root]);
     assert!(!missing.status.success());
 
-    let (langs, _) = f.json(&["languages", "--json"]);
+    let (langs, _) = f.json(&["languages", "--choices"]);
     assert_eq!(langs[0]["id"], "rust");
+    let (langs, code) = f.json(&["languages", "--json"]);
+    assert_eq!(code, 0);
+    assert_eq!(langs["supported"][0]["id"], "rust");
+    assert_eq!(langs["default"], "rust");
 
     let ctx = r#"{"qualifiedName":"a::run","kind":"function","file":"src/a.rs","startLine":3,"endLine":9,
         "metrics":{"cyclomatic":2,"lines_of_code":7,"parameters":0,"max_nesting":1,"allocations":0},
@@ -639,4 +643,61 @@ fn snippet_languages_and_explain_prompt() {
     let prompt = p["prompt"].as_str().unwrap();
     assert!(prompt.contains("Location: src/a.rs:3-9"), "{prompt}");
     assert!(prompt.contains("- a::main"));
+}
+
+/// A repo whose only source is Java: `lcw` must say so (exit 3), never claim
+/// its default language, and tell a query's "nothing to analyze" apart from a
+/// missing symbol (exit 2) or any other failure (exit 1).
+#[test]
+fn java_only_repo_is_reported_unsupported_with_exit_3() {
+    let f = Fixture::new("javaonly");
+    std::fs::remove_file(f.repo.join("src/lib.rs")).unwrap();
+    std::fs::write(f.repo.join("src/A.java"), "class A {}").unwrap();
+
+    let (v, code) = f.json(&["languages", "--json"]);
+    assert_eq!(code, 0);
+    assert_eq!(v["supported"].as_array().unwrap().len(), 0, "{v}");
+    assert_eq!(v["unsupported"][0]["ext"], "java");
+    assert_eq!(v["unsupported"][0]["files"], 1);
+
+    // Plain output prints nothing: no fake default.
+    let o = f.lcw(&["languages"]);
+    assert!(o.status.success());
+    assert_eq!(stdout(&o), "");
+
+    let o = f.lcw(&["languages", "--check"]);
+    assert_eq!(o.status.code(), Some(3));
+    assert_eq!(stdout(&o), "supported: none; unsupported: java (1 file)\n");
+
+    let o = f.lcw(&["span", "A"]);
+    assert_eq!(o.status.code(), Some(3));
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("java (1 file)"), "{err}");
+    assert!(err.contains("normal flow"), "{err}");
+}
+
+#[test]
+fn mixed_repo_is_supported_and_names_the_uncovered_part() {
+    let f = Fixture::new("mixed");
+    std::fs::write(f.repo.join("src/A.java"), "class A {}").unwrap();
+
+    let (v, code) = f.json(&["languages", "--json"]);
+    assert_eq!(code, 0);
+    assert_eq!(v["supported"][0]["id"], "rust");
+    assert_eq!(v["unsupported"][0]["ext"], "java");
+
+    let o = f.lcw(&["languages", "--check"]);
+    assert_eq!(o.status.code(), Some(0));
+    assert!(stdout(&o).starts_with("supported: rust (1 file); unsupported: java (1 file)"));
+
+    // An unknown symbol is still exit 2, not 3.
+    let o = f.lcw(&["span", "nope_nothing"]);
+    assert_eq!(o.status.code(), Some(2));
+
+    // Asking for a language the repo lacks names what is there.
+    let o = f.lcw(&["span", "inc", "--language", "go"]);
+    assert_eq!(o.status.code(), Some(3));
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("rust (1 file)"), "{err}");
+    assert!(err.contains("--language"), "{err}");
 }

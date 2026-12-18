@@ -15,6 +15,8 @@ use lcw_query::{
 };
 use serde_json::{json, Map, Value};
 
+use lcw_engine::LanguageScan;
+
 use crate::SCHEMA;
 
 /// `file:line` for a node's definition, or `<external>`.
@@ -658,6 +660,51 @@ pub fn error(kind: &str, message: &str) -> Value {
     with_schema(json!({ "error": kind, "message": message }))
 }
 
+/// `languages`: what the repo holds, split into what `lcw` supports and what
+/// it does not. `default` is the language a query would use absent
+/// `--language`; it is a setting, not a claim the repo contains it.
+pub fn languages(scan: &LanguageScan, default: &str) -> Value {
+    let supported: Vec<Value> = scan
+        .supported
+        .iter()
+        .map(|(l, n)| json!({ "id": l.cache_suffix(), "label": l.label(), "files": n }))
+        .collect();
+    let unsupported: Vec<Value> = scan
+        .unsupported
+        .iter()
+        .map(|(e, n)| json!({ "ext": e, "files": n }))
+        .collect();
+    with_schema(json!({
+        "supported": supported,
+        "unsupported": unsupported,
+        "default": default,
+    }))
+}
+
+/// The `unsupported_language` error: a query found no files for the language
+/// it would analyze. Carries what *is* there so the caller can pick
+/// `--language` or fall back to reading files.
+pub fn unsupported_language(root: &str, scan: &LanguageScan) -> Value {
+    let hint = if scan.supported.is_empty() {
+        "no supported language here: use the normal flow (read files, grep)"
+    } else {
+        "pass `language` to choose one of the supported ones"
+    };
+    let mut v = languages(scan, "");
+    if let Some(m) = v.as_object_mut() {
+        m.remove("default");
+        m.insert("error".into(), json!("unsupported_language"));
+        m.insert(
+            "message".into(),
+            json!(format!(
+                "no source files for the selected language under {root}; {}; {hint}",
+                scan.describe()
+            )),
+        );
+    }
+    v
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -883,5 +930,21 @@ mod tests {
         assert_eq!(v["lines"], 4);
         assert_eq!(v["code"], code);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn languages_json_splits_supported_from_unsupported() {
+        let scan = lcw_engine::tally(["rs", "java", "java"]);
+        let v = languages(&scan, "rust");
+        assert_eq!(v["supported"][0]["id"], "rust");
+        assert_eq!(v["supported"][0]["files"], 1);
+        assert_eq!(v["unsupported"][0]["ext"], "java");
+        assert_eq!(v["unsupported"][0]["files"], 2);
+        assert_eq!(v["default"], "rust");
+        let e = unsupported_language("/r", &lcw_engine::tally(["java"]));
+        assert_eq!(e["error"], "unsupported_language");
+        assert_eq!(e["supported"].as_array().unwrap().len(), 0);
+        assert!(e["message"].as_str().unwrap().contains("java (1 file)"));
+        assert!(e.get("default").is_none());
     }
 }

@@ -100,7 +100,9 @@ lcw impact "Engine::analyze" --depth 3
 `span` gives `file:start-end` (read or edit only that range), `explain` the
 callers/callees with call sites, `impact` the blast radius before a change.
 Exit code 2 means the symbol was ambiguous or unknown; pick a qualified name
-from the printed candidates. The `lcw-mcp` server exposes the same tools.
+from the printed candidates. Exit code 3 means `lcw` does not support the repo's
+language: run `lcw languages --check` first (exit 0, use `lcw`; exit 3, use the
+normal flow of reading files and grep). The `lcw-mcp` server exposes the same tools.
 
 ## Layout
 - `crates/` - the library crates (core, config, telemetry, adapters, analysis,

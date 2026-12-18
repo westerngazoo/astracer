@@ -26,6 +26,10 @@ fn fixture() -> (std::path::PathBuf, std::path::PathBuf) {
 fn initialize_list_and_call_tools_over_stdio() {
     let (repo, cache) = fixture();
     let repo_s = repo.to_string_lossy().into_owned();
+    let java = repo.parent().unwrap().join("javarepo");
+    std::fs::create_dir_all(&java).unwrap();
+    std::fs::write(java.join("A.java"), "class A {}").unwrap();
+    let java_s = java.to_string_lossy().into_owned();
     let mut child = Command::new(env!("CARGO_BIN_EXE_lcw-mcp"))
         .env("LIVEWALK_CACHE_HOME", &cache)
         .stdin(Stdio::piped())
@@ -55,6 +59,9 @@ fn initialize_list_and_call_tools_over_stdio() {
             json!({ "repo": repo_s, "symbol": "helper", "exclude_tests": true }),
         ),
         call(10, "walk", json!({ "repo": repo_s, "symbol": "twice" })),
+        call(11, "languages", json!({ "repo": repo_s })),
+        call(12, "languages", json!({ "repo": java_s })),
+        call(13, "span", json!({ "repo": java_s, "symbol": "A" })),
     ];
     {
         let stdin = child.stdin.as_mut().unwrap();
@@ -70,7 +77,7 @@ fn initialize_list_and_call_tools_over_stdio() {
         .collect();
     assert!(child.wait().unwrap().success());
     // The notification gets no reply.
-    assert_eq!(replies.len(), 10, "{replies:#?}");
+    assert_eq!(replies.len(), 13, "{replies:#?}");
     let by_id = |id: u64| replies.iter().find(|r| r["id"] == id).unwrap();
     let tool_json = |id: u64| -> (Value, bool) {
         let r = &by_id(id)["result"];
@@ -107,6 +114,7 @@ fn initialize_list_and_call_tools_over_stdio() {
         "cfg",
         "advise",
         "walk",
+        "languages",
     ] {
         assert!(tools.contains(&want), "missing tool {want}");
     }
@@ -163,6 +171,22 @@ fn initialize_list_and_call_tools_over_stdio() {
     );
     assert_eq!(flow["entry_kind"], "root");
     assert_eq!(flow["hops"], 2);
+
+    let (langs, err) = tool_json(11);
+    assert!(!err, "{langs}");
+    assert_eq!(langs["supported"][0]["id"], "rust");
+    assert_eq!(langs["unsupported"].as_array().unwrap().len(), 0);
+
+    let (langs, err) = tool_json(12);
+    assert!(!err, "{langs}");
+    assert_eq!(langs["supported"].as_array().unwrap().len(), 0);
+    assert_eq!(langs["unsupported"][0]["ext"], "java");
+
+    let (unsup, err) = tool_json(13);
+    assert!(err, "{unsup}");
+    assert_eq!(unsup["error"], "unsupported_language");
+    assert_eq!(unsup["unsupported"][0]["ext"], "java");
+    assert_eq!(unsup["supported"].as_array().unwrap().len(), 0);
 
     let (walk, err) = tool_json(10);
     assert!(!err, "{walk}");

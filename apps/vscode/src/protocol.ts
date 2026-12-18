@@ -327,7 +327,7 @@ export function lcwErrorMessage(stdout: string): string | undefined {
 /** `lcw languages` arguments for a `discoverLanguages` request. */
 export function languagesArgs(p: { path?: unknown }, workspaceRoot: string): string[] {
   const path = (typeof p.path === "string" ? p.path.trim() : "") || workspaceRoot;
-  return ["languages", "--json", "--", path];
+  return ["languages", "--choices", "--", path];
 }
 
 /** `lcw snippet` arguments for a `readSourceSnippet` request. */

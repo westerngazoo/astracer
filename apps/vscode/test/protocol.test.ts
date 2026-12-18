@@ -124,8 +124,8 @@ test("analyze maps the AnalyzeArgs DTO onto lcw view-data", () => {
 });
 
 test("discoverLanguages defaults to the workspace folder", () => {
-  assert.deepEqual(languagesArgs({ path: "" }, "/ws"), ["languages", "--json", "--", "/ws"]);
-  assert.deepEqual(languagesArgs({ path: "/r" }, "/ws"), ["languages", "--json", "--", "/r"]);
+  assert.deepEqual(languagesArgs({ path: "" }, "/ws"), ["languages", "--choices", "--", "/ws"]);
+  assert.deepEqual(languagesArgs({ path: "/r" }, "/ws"), ["languages", "--choices", "--", "/r"]);
 });
 
 test("readSourceSnippet maps onto lcw snippet", () => {

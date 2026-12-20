@@ -995,7 +995,7 @@ checksum = "bbd2bcb4c963f2ddae06a2efc7e9f3591312473c50c6685e1f298068316e66fe"
 
 [[package]]
 name = "lcw-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "petgraph",
  "serde",
@@ -1004,7 +1004,7 @@ dependencies = [
 
 [[package]]
 name = "lcw-desktop-api"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "lcw-core",
  "serde",
@@ -1012,7 +1012,7 @@ dependencies = [
 
 [[package]]
 name = "lcw-query"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "lcw-core",
  "serde",
@@ -1020,7 +1020,7 @@ dependencies = [
 
 [[package]]
 name = "lcw-render"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "bytemuck",
  "font8x8",
@@ -1038,7 +1038,7 @@ dependencies = [
 
 [[package]]
 name = "lcw-telemetry"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "tracing",
  "tracing-subscriber",
@@ -1209,7 +1209,7 @@ checksum = "11d3d7f243d5c5a8b9bb5d6dd2b1602c0cb0b9db1621bafc7ed66e35ff9fe092"
 
 [[package]]
 name = "livewalk-frontend"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "console_error_panic_hook",
  "js-sys",

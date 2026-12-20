@@ -1,7 +1,7 @@
 [package]
 name = "livewalk-desktop"
 description = "Live Code Walk & Analysis desktop app: a thin Tauri v2 shell over lcw-engine."
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 authors = ["Live Code Walk contributors"]

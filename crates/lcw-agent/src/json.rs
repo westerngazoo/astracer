@@ -3,7 +3,9 @@
 //!
 //! * locations are strings: `"at": "file:line"` (definition), `"site":
 //!   "file:line"` (first call site, in the caller's file), `"span": "file:a-b"`;
-//!   `"sites": [{"file", "line"}]` lists every call site, one per line;
+//!   `"site_lines": [n, ...]` holds the other call-site lines when they share
+//!   `site`'s file (omitted for a single site); call sites spread over several
+//!   files fall back to `"sites": [{"file", "line"}]`, every site, one per line;
 //! * a list cut by a limit or budget gets a sibling `"<list>_more": N`;
 //! * optional fields are omitted rather than `null` / `false`.
 
@@ -54,6 +56,41 @@ pub fn sites(graph: &CodeGraph, spans: &[SourceSpan]) -> Option<Value> {
     (!list.is_empty()).then_some(Value::Array(list))
 }
 
+/// Insert the call sites beyond `site` (the `"file:line"` already written) in
+/// the cheapest shape that loses nothing: `"site_lines": [n, ...]` (the other
+/// lines) when every site is in `site`'s file, the full `"sites"` objects when
+/// they span several files, and nothing for a single site. `site` itself is
+/// never repeated in `site_lines`.
+pub(crate) fn put_sites(
+    graph: &CodeGraph,
+    o: &mut Map<String, Value>,
+    site: Option<&str>,
+    spans: &[SourceSpan],
+) {
+    let Some(all) = sites(graph, spans) else {
+        return;
+    };
+    let Value::Array(list) = &all else {
+        return;
+    };
+    let file_of = |v: &Value| v["file"].as_str().unwrap_or_default().to_owned();
+    let first_file = file_of(&list[0]);
+    if list.iter().any(|v| file_of(v) != first_file) {
+        o.insert("sites".into(), all);
+        return;
+    }
+    let first = format!("{first_file}:{}", list[0]["line"]);
+    let skip = site.unwrap_or(&first);
+    let lines: Vec<&Value> = list
+        .iter()
+        .filter(|v| format!("{}:{}", first_file, v["line"]) != skip)
+        .map(|v| &v["line"])
+        .collect();
+    if !lines.is_empty() {
+        o.insert("site_lines".into(), json!(lines));
+    }
+}
+
 /// `{"schema": 1, ...fields}`.
 pub(crate) fn with_schema(fields: Value) -> Value {
     let mut obj = Map::new();
@@ -97,12 +134,11 @@ fn call_ref(graph: &CodeGraph, c: &CallRef) -> Value {
     } else {
         o.insert("at".into(), json!(at(graph, c.id)));
     }
-    if let Some(s) = site(graph, c.call_site) {
+    let s = site(graph, c.call_site);
+    if let Some(s) = &s {
         o.insert("site".into(), json!(s));
     }
-    if let Some(s) = sites(graph, &c.sites) {
-        o.insert("sites".into(), s);
-    }
+    put_sites(graph, &mut o, s.as_deref(), &c.sites);
     Value::Object(o)
 }
 
@@ -166,12 +202,11 @@ fn tree_node(graph: &CodeGraph, t: &CallTreeNode) -> Value {
     } else {
         o.insert("at".into(), json!(at(graph, t.id)));
     }
-    if let Some(s) = t.site.and_then(|s| site(graph, s)) {
+    let s = t.site.and_then(|s| site(graph, s));
+    if let Some(s) = &s {
         o.insert("site".into(), json!(s));
     }
-    if let Some(s) = sites(graph, &t.sites) {
-        o.insert("sites".into(), s);
-    }
+    put_sites(graph, &mut o, s.as_deref(), &t.sites);
     if t.repeat {
         o.insert("repeat".into(), json!(true));
     }
@@ -231,12 +266,11 @@ pub fn impact(graph: &CodeGraph, imp: &Impact, limit: usize) -> Value {
             );
             r.insert("depth".into(), json!(c.depth));
             r.insert("at".into(), json!(at(graph, c.id)));
-            if let Some(s) = site(graph, c.call_site) {
+            let s = site(graph, c.call_site);
+            if let Some(s) = &s {
                 r.insert("site".into(), json!(s));
             }
-            if let Some(s) = sites(graph, &c.sites) {
-                r.insert("sites".into(), s);
-            }
+            put_sites(graph, &mut r, s.as_deref(), &c.sites);
             r.insert("via".into(), json!(graph.node(c.via).qualified_name));
             Value::Object(r)
         })
@@ -754,10 +788,8 @@ mod tests {
         assert_eq!(v["callers"][0]["qualified_name"], "app::core::run");
         assert_eq!(v["callers"][0]["count"], 2);
         assert_eq!(v["callers"][0]["site"], "src/lib.rs:11");
-        assert_eq!(
-            v["callers"][0]["sites"],
-            json!([{"file": "src/lib.rs", "line": 11}, {"file": "src/lib.rs", "line": 12}])
-        );
+        assert_eq!(v["callers"][0]["site_lines"], json!([12]));
+        assert!(v["callers"][0].get("sites").is_none());
         assert!(v.get("callers_more").is_none());
 
         let main = g.node_by_qualified("app::main").unwrap();
@@ -782,10 +814,49 @@ mod tests {
         );
         let v = explain(&g, step, 20, false).unwrap();
         assert_eq!(v["callers"][0]["count"], 3);
-        assert_eq!(
-            v["callers"][0]["sites"],
-            json!([{"file": "src/lib.rs", "line": 11}, {"file": "src/lib.rs", "line": 12}])
+        assert_eq!(v["callers"][0]["site"], "src/lib.rs:11");
+        assert_eq!(v["callers"][0]["site_lines"], json!([12]));
+    }
+
+    fn put(g: &CodeGraph, spans: &[SourceSpan]) -> Value {
+        let mut o = Map::new();
+        let first = site(g, spans[0]);
+        put_sites(g, &mut o, first.as_deref(), spans);
+        Value::Object(o)
+    }
+
+    #[test]
+    fn sites_in_one_file_become_a_line_list_without_repeating_site() {
+        let mut g = graph();
+        let a = g.intern_file("src/a.rs");
+        let sp = |l| SourceSpan::new(a, l, 0, l, 4);
+        let v = put(&g, &[sp(3), sp(9), sp(14)]);
+        assert_eq!(v, json!({"site_lines": [9, 14]}));
+    }
+
+    #[test]
+    fn sites_over_two_files_keep_full_objects() {
+        let mut g = graph();
+        let a = g.intern_file("src/a.rs");
+        let b = g.intern_file("src/b.rs");
+        let v = put(
+            &g,
+            &[
+                SourceSpan::new(a, 3, 0, 3, 4),
+                SourceSpan::new(b, 7, 0, 7, 4),
+            ],
         );
+        assert_eq!(
+            v,
+            json!({"sites": [{"file": "src/a.rs", "line": 3}, {"file": "src/b.rs", "line": 7}]})
+        );
+    }
+
+    #[test]
+    fn a_single_site_adds_no_key() {
+        let mut g = graph();
+        let a = g.intern_file("src/a.rs");
+        assert_eq!(put(&g, &[SourceSpan::new(a, 3, 0, 3, 4)]), json!({}));
     }
 
     #[test]

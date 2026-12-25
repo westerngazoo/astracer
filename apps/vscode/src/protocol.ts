@@ -473,6 +473,29 @@ export function callersTitle(fanIn: number): string {
   return fanIn === 1 ? "1 caller" : `${fanIn} callers`;
 }
 
+/** The call-site fields of an `lcw --json` edge or call-tree node. */
+export interface EdgeSites {
+  at?: string;
+  /** First call site, `file:line`. */
+  site?: string;
+  /** Other lines in `site`'s file; absent for one site or sites in several files. */
+  site_lines?: number[];
+  /** Every site, only when they span several files. */
+  sites?: { file: string; line: number }[];
+}
+
+/** Every call site of an edge as `file:line` (falls back to `at` when none is known). */
+export function edgeSites(e: EdgeSites): string[] {
+  if (e.sites?.length) {
+    return e.sites.map((s) => `${s.file}:${s.line}`);
+  }
+  if (!e.site) {
+    return e.at ? [e.at] : [];
+  }
+  const file = e.site.slice(0, e.site.lastIndexOf(":"));
+  return [e.site, ...(e.site_lines ?? []).map((l) => `${file}:${l}`)];
+}
+
 /** Where a navigation query runs: the project root and its fast-mode language. */
 export interface QueryTarget {
   root: string;

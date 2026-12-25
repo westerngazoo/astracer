@@ -5,6 +5,7 @@ import { candidatesFrom, Lcw } from "./lcw";
 import { projectRootFor } from "./projectRoot";
 import {
   callersTitle,
+  edgeSites,
   FileSymbol,
   languageForFile,
   parseLocation,
@@ -140,6 +141,7 @@ interface TreeNode {
   qualified_name: string;
   at?: string;
   site?: string;
+  site_lines?: number[];
   sites?: { file: string; line: number }[];
   children?: TreeNode[];
 }
@@ -181,8 +183,7 @@ export async function showCallers(lcw: Lcw, target: QueryTarget, symbol: string)
     const v = await lcw.json<{ tree: TreeNode }>(queryArgs("callers", target, symbol), { cwd: root });
     const items: LocItem[] = [];
     for (const c of v.tree.children ?? []) {
-      const sites = c.sites?.length ? c.sites.map((s) => `${s.file}:${s.line}`) : [c.site ?? c.at];
-      for (const s of sites) {
+      for (const s of edgeSites(c)) {
         items.push({
           label: `$(call-incoming) ${c.qualified_name}`,
           description: s,

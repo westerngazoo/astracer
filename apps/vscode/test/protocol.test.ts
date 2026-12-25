@@ -4,6 +4,7 @@ import { test } from "node:test";
 import {
   analyzeArgs,
   callersTitle,
+  edgeSites,
   isRequest,
   languagesArgs,
   parseLocation,
@@ -298,4 +299,21 @@ test("Analyze Function focus messages ask for the flow diagram", () => {
   assert.equal(focusMessage("/r/a.rs", 5).cfg, undefined);
   // The webview's FocusRequest decodes `cfg` (serde default false).
   assert.deepEqual(Object.keys(focusMessage("/f", 3, undefined, true)).sort(), ["cfg", "file", "line", "type"]);
+});
+
+test("edgeSites expands site_lines against the site's file", () => {
+  assert.deepEqual(edgeSites({ at: "a.rs:1", site: "src/x.rs:5", site_lines: [9, 12] }), [
+    "src/x.rs:5",
+    "src/x.rs:9",
+    "src/x.rs:12",
+  ]);
+});
+
+test("edgeSites keeps full sites when they span files, and one site alone", () => {
+  assert.deepEqual(
+    edgeSites({ site: "a.rs:1", sites: [{ file: "a.rs", line: 1 }, { file: "b.rs", line: 7 }] }),
+    ["a.rs:1", "b.rs:7"],
+  );
+  assert.deepEqual(edgeSites({ at: "d.rs:3", site: "a.rs:1" }), ["a.rs:1"]);
+  assert.deepEqual(edgeSites({ at: "d.rs:3" }), ["d.rs:3"]);
 });

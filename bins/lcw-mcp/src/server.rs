@@ -31,8 +31,9 @@ struct Loaded {
     checked: Instant,
 }
 
-/// Cache key: canonical root, language override, semantic mode.
-type RepoKey = (PathBuf, Option<Language>, bool);
+/// Cache key: canonical root, language override, semantic mode, absolute
+/// paths (the graph's file table is rewritten once per path style).
+type RepoKey = (PathBuf, Option<Language>, bool, bool);
 
 pub struct Server {
     repos: HashMap<RepoKey, Loaded>,
@@ -134,7 +135,10 @@ impl Server {
             return languages_tool(args);
         }
         let (repo, g) = self.repo(args)?;
-        let root = repo.root.to_string_lossy().into_owned();
+        // Relative graph paths are relative to this directory (see `repo`).
+        let root = lcw_agent::repo_dir(&repo.root)
+            .to_string_lossy()
+            .into_owned();
         match name {
             "explain" => {
                 let id = find(g, req_str(args, "symbol")?)?;
@@ -347,7 +351,8 @@ impl Server {
         let root = PathBuf::from(path)
             .canonicalize()
             .map_err(|e| ToolError(json::error("bad_argument", &format!("repo {path:?}: {e}"))))?;
-        let key: RepoKey = (root.clone(), language, semantic);
+        let absolute = opt_bool(args, "absolute_paths").unwrap_or(false);
+        let key: RepoKey = (root.clone(), language, semantic, absolute);
         let refresh = opt_bool(args, "refresh").unwrap_or(false);
 
         let stale = match self.repos.get_mut(&key) {
@@ -370,7 +375,11 @@ impl Server {
                 semantic,
                 language,
                 use_cache: !refresh,
-                paths: PathStyle::Absolute,
+                paths: if absolute {
+                    PathStyle::Absolute
+                } else {
+                    PathStyle::RepoRelative
+                },
                 exclude: Exclusions::none(),
             };
             let repo = lcw_agent::load(&root, &opts)?;
@@ -423,7 +432,7 @@ fn initialize(params: &Value) -> Value {
         "protocolVersion": version,
         "capabilities": { "tools": { "listChanged": false } },
         "serverInfo": { "name": "lcw-mcp", "version": env!("CARGO_PKG_VERSION") },
-        "instructions": "Livewalk call-graph navigation. Call `languages` first when unsure the repo's language is supported (`supported: []` means read files instead). Prefer `span` (exact file:start-end of a definition) and `explain` (callers/callees with call sites) over reading whole files; use `impact` before changing a function, `walk` to follow a process end to end, `search_symbol` when unsure of a name, `crates` for the workspace's crate structure, `api` for what a crate or module exposes (start here in a facade crate), `advise` (with `exclude_tests: true`) for ranked improvement findings. Every tool takes `repo` (absolute path). Results are schema-1 JSON; lists cut by the token budget carry `<list>_more: N`.",
+        "instructions": "Livewalk call-graph navigation. Call `languages` first when unsure the repo's language is supported (`supported: []` means read files instead). Prefer `span` (exact file:start-end of a definition) and `explain` (callers/callees with call sites) over reading whole files; use `impact` before changing a function, `walk` to follow a process end to end, `search_symbol` when unsure of a name, `crates` for the workspace's crate structure, `api` for what a crate or module exposes (start here in a facade crate), `advise` (with `exclude_tests: true`) for ranked improvement findings. Every tool takes `repo` (absolute path); file paths in results are relative to it unless `absolute_paths: true`. Results are schema-1 JSON; lists cut by the token budget carry `<list>_more: N`.",
     })
 }
 
@@ -491,6 +500,7 @@ fn tool_list() -> Vec<Value> {
         "language": { "type": "string", "enum": ["rust", "typescript", "python", "go", "cpp"], "description": "Source language (default: livewalk.toml, else rust)." },
         "budget": { "type": "integer", "minimum": 0, "description": "Approximate max tokens for the result (default 4000, 0 = unlimited). Cut lists get `<list>_more`." },
         "refresh": { "type": "boolean", "description": "Force a re-analysis instead of using the cached graph." },
+        "absolute_paths": { "type": "boolean", "description": "Return absolute file paths instead of paths relative to `repo`." },
         "exclude_tests": { "type": "boolean", "description": "Leave out test code (#[test], #[cfg(test)], tests/, test_*.py, *_test.go, *.test.ts) and, unless `keep_examples`, examples/ and benches/." },
         "keep_examples": { "type": "boolean", "description": "With `exclude_tests`, keep examples/ and benches/." },
     });

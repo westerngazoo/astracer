@@ -57,7 +57,12 @@ use serde::{Deserialize, Serialize};
 /// 11: fragments record `impl Trait for Type` blocks (`FileFragment::impls`)
 /// and trait methods carry `in_trait`, so each repo trait method links to
 /// its impls (ADR 0004); a version-10 fragment would add no such edges.
-pub(crate) const CACHE_VERSION: u32 = 11;
+///
+/// 12: Python, TypeScript and C++ module names are relative to the analyzed
+/// root (`app::helper`, not `Users::me::proj::app::helper`). Those adapters
+/// store no fragments, but this version is part of the stored graph's
+/// extractor id, so a graph with absolute names is rebuilt.
+pub(crate) const CACHE_VERSION: u32 = 12;
 
 /// File name of the cache document inside the cache directory.
 const CACHE_FILE: &str = "fragments.json";

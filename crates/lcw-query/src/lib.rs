@@ -16,6 +16,7 @@
 //! * *Exactly which lines define it?* — [`span`].
 //! * *What is defined in this file?* — [`file_symbols`].
 //! * *Which symbol did they mean?* — [`resolve`], [`lookup`], [`suggest`].
+//! * *Walk me through what this runs.* — [`walkthrough`].
 //!
 //! It depends only on `lcw-core` + `serde` and does no I/O, so it compiles for
 //! the CLI, the native `winit` viewer **and** the `wasm32` webview alike
@@ -26,6 +27,7 @@
 //! over the adjacency lists) and allocates only the result it hands back
 //! (Principle II).
 
+pub mod api;
 pub mod card;
 pub mod crates;
 pub mod entries;
@@ -39,14 +41,17 @@ pub mod reach;
 pub mod resolve;
 pub mod roots;
 pub mod span;
+pub mod walk;
 
+pub use api::{api_modules, public_api, ApiItem, ApiKind, PublicApi};
 pub use card::{
     call_sites, edge_kind_str, flags_of, kind_str, node_card, CallRef, CardMetrics, NodeCard,
 };
 pub use crates::{crate_view, CrateRow, CrateUsage, CrateView};
 pub use entries::{classify_entry, entry_points, mains, primary_entry, EntryKind, EntryPoint};
 pub use file::{
-    file_symbols, focus_target, nearest_at, node_at, node_named, repo_relative, FileSymbol,
+    file_module, file_symbols, focus_target, nearest_at, node_at, node_named, repo_relative,
+    FileSymbol,
 };
 pub use filter::{exclude, Exclusions};
 pub use flow::{
@@ -62,6 +67,7 @@ pub use reach::{
 pub use resolve::{best_match, lookup, resolve, suggest, Lookup};
 pub use roots::{branches, run_roots, Branch, RootKind, RunRoot};
 pub use span::{span, SymbolSpan};
+pub use walk::{walkthrough, WalkOptions, WalkStep, Walkthrough};
 
 /// Shared test fixtures: small hand-built graphs used across the module tests.
 #[cfg(test)]

@@ -17,9 +17,10 @@
 //!
 //! [`host`] detects which one applies at startup; [`active`] picks it.
 
-use lcw_core::SourceSnippet;
+use lcw_core::{ControlFlowView, SourceSnippet};
 use lcw_desktop_api::{
-    AnalyzeArgs, DiscoverLanguagesArgs, GraphView, LanguageChoice, Progress, ReadSourceSnippetArgs,
+    AnalyzeArgs, ControlFlowArgs, DiscoverLanguagesArgs, GraphView, LanguageChoice, Progress,
+    ReadSourceSnippetArgs,
 };
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
@@ -62,6 +63,9 @@ pub trait EngineTransport {
         context: ExplainContext,
         provider: String,
     ) -> Result<String, String>;
+
+    /// The control-flow diagram of one function (ADR 0002).
+    async fn control_flow(&self, args: ControlFlowArgs) -> Result<ControlFlowView, String>;
 }
 
 #[wasm_bindgen]
@@ -102,6 +106,10 @@ pub struct FocusRequest {
     /// the graph is matched by name even after edits moved its lines.
     #[serde(default)]
     pub symbol: Option<FocusSymbol>,
+    /// Also open the function's control-flow diagram (VS Code's Analyze
+    /// Function).
+    #[serde(default)]
+    pub cfg: bool,
 }
 
 /// See [`FocusRequest::symbol`]. `line` is its 1-based start in the buffer.
@@ -282,6 +290,14 @@ impl EngineTransport for ActiveTransport {
             Self::Fixture(t) => t.explain_function(context, provider).await,
         }
     }
+
+    async fn control_flow(&self, args: ControlFlowArgs) -> Result<ControlFlowView, String> {
+        match self {
+            Self::Tauri(t) => t.control_flow(args).await,
+            Self::VsCode(t) => t.control_flow(args).await,
+            Self::Fixture(t) => t.control_flow(args).await,
+        }
+    }
 }
 
 /// The Tauri host transport.
@@ -360,6 +376,15 @@ impl EngineTransport for TauriTransport {
         value
             .as_string()
             .ok_or_else(|| format!("unexpected explain result: {value:?}"))
+    }
+
+    async fn control_flow(&self, args: ControlFlowArgs) -> Result<ControlFlowView, String> {
+        let args =
+            serde_wasm_bindgen::to_value(&args).map_err(|e| format!("serializing args: {e}"))?;
+        let value = tauri_invoke("control_flow", args)
+            .await
+            .map_err(js_error_to_string)?;
+        serde_wasm_bindgen::from_value(value).map_err(|e| format!("decoding diagram: {e}"))
     }
 }
 
@@ -457,6 +482,10 @@ impl EngineTransport for VsCodeTransport {
     ) -> Result<String, String> {
         self.call("explainFunction", &ExplainArgs { context, provider })
             .await
+    }
+
+    async fn control_flow(&self, args: ControlFlowArgs) -> Result<ControlFlowView, String> {
+        self.call("controlFlow", &args).await
     }
 }
 
@@ -604,6 +633,10 @@ impl EngineTransport for FixtureTransport {
             "LLM explanation requires the Tauri desktop app (Ollama/Gemini cannot run in the browser)"
                 .into(),
         )
+    }
+
+    async fn control_flow(&self, _args: ControlFlowArgs) -> Result<ControlFlowView, String> {
+        Err("The flow diagram needs the desktop app or VS Code (it reads the source)".into())
     }
 
     async fn discover_languages(&self, _path: String) -> Result<Vec<LanguageChoice>, String> {

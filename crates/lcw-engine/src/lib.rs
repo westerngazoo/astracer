@@ -32,7 +32,9 @@ use lcw_core::{
 };
 
 pub use discover::{discover_files, read_sources};
-pub use languages::{discover_languages, language_extensions};
+pub use languages::{
+    discover_languages, language_extensions, scan_languages, tally, verdict, LanguageScan, Verdict,
+};
 pub use workspace::discover_crates;
 
 /// Errors surfaced by the engine.
@@ -209,6 +211,21 @@ impl Engine {
             }));
         }
         engine
+    }
+
+    /// The control flow of the function called `name` nearest `near_line` in
+    /// `source` (ADR 0002), from the configured language's tree-sitter front
+    /// end: the semantic backend has no builder of its own. `None` when that
+    /// language has no builder yet or the function is not in `source`.
+    pub fn control_flow(
+        &self,
+        source: &str,
+        name: &str,
+        near_line: u32,
+    ) -> Option<lcw_core::ControlFlow> {
+        let mut fast = self.config.clone();
+        fast.adapter.mode = AdapterMode::Fast;
+        select_adapter(&fast).control_flow(source, name, near_line)
     }
 
     pub fn config(&self) -> &Config {

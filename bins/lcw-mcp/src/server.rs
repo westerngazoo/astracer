@@ -44,6 +44,9 @@ struct ToolError(Value);
 
 impl From<anyhow::Error> for ToolError {
     fn from(e: anyhow::Error) -> Self {
+        if let Some((root, scan)) = lcw_agent::unsupported_language_scan(&e) {
+            return ToolError(json::unsupported_language(&root.to_string_lossy(), &scan));
+        }
         ToolError(json::error("failed", &format!("{e:#}")))
     }
 }
@@ -127,6 +130,9 @@ impl Server {
             Some(b) => Some(b as usize),
             None => Some(DEFAULT_BUDGET),
         };
+        if name == "languages" {
+            return languages_tool(args);
+        }
         let (repo, g) = self.repo(args)?;
         let root = repo.root.to_string_lossy().into_owned();
         match name {
@@ -164,6 +170,23 @@ impl Server {
                 let imp = lcw_query::impact(g, id, depth)
                     .ok_or_else(|| ToolError(json::error("failed", "symbol out of range")))?;
                 Ok(lcw_agent::fit_json(budget, |l| json::impact(g, &imp, l)))
+            }
+            "walk" => {
+                let id = find(g, req_str(args, "symbol")?)?;
+                let defaults = lcw_query::WalkOptions::default();
+                let opts = lcw_query::WalkOptions {
+                    max_steps: opt_u64(args, "max_steps")
+                        .map_or(defaults.max_steps, |n| n as usize),
+                    max_depth: opt_u64(args, "depth").map_or(defaults.max_depth, |d| d as u32),
+                    ..defaults
+                };
+                let walk = lcw_query::walkthrough(g, id, &opts).ok_or_else(|| {
+                    ToolError(json::error(
+                        "external",
+                        "symbol is external: no code to walk",
+                    ))
+                })?;
+                Ok(lcw_agent::fit_json(budget, |l| json::walk(g, &walk, l)))
             }
             "span" => {
                 let id = find(g, req_str(args, "symbol")?)?;
@@ -262,6 +285,32 @@ impl Server {
                     lcw_agent::crates::crates_json(&view, l)
                 }))
             }
+            "cfg" => {
+                let id = find(g, req_str(args, "symbol")?)?;
+                let cf = lcw_agent::cfg::control_flow(repo, id)
+                    .map_err(|e| ToolError(json::error(e.kind(), &e.message())))?;
+                Ok(lcw_agent::cfg::control_flow_json(g, id, &cf))
+            }
+            "api" => {
+                let modules = lcw_query::api_modules(g);
+                let Some(query) = args.get("module").and_then(Value::as_str) else {
+                    return Ok(serde_json::json!({ "schema": 1, "modules": modules }));
+                };
+                let module = query.replace('-', "_");
+                let api = lcw_query::public_api(g, &module).ok_or_else(|| {
+                    let (mut near, rest): (Vec<String>, Vec<String>) = modules
+                        .iter()
+                        .cloned()
+                        .partition(|m| m.contains(module.as_str()));
+                    near.extend(rest);
+                    near.truncate(lcw_agent::MAX_CANDIDATES);
+                    ToolError(json::api_not_found(query, &near))
+                })?;
+                let limit = opt_u64(args, "limit").map_or(60, |n| n as usize);
+                Ok(lcw_agent::fit_json(budget, |l| {
+                    json::public_api(g, &api, limit.min(l))
+                }))
+            }
             "advise" => {
                 let dim = match args.get("dimension").and_then(Value::as_str) {
                     None => None,
@@ -350,6 +399,21 @@ impl Server {
     }
 }
 
+/// `languages`: what the repo holds, supported or not. Needs no graph, so it
+/// answers before (and without) any analysis.
+fn languages_tool(args: &Value) -> ToolResult {
+    let path = req_str(args, "repo")?;
+    let root = PathBuf::from(path)
+        .canonicalize()
+        .map_err(|e| ToolError(json::error("bad_argument", &format!("repo {path:?}: {e}"))))?;
+    let scan = lcw_engine::scan_languages(&root).map_err(anyhow::Error::from)?;
+    let default = lcw_config::Config::resolve(None, &root).map_err(anyhow::Error::from)?;
+    Ok(json::languages(
+        &scan,
+        default.adapter.language.cache_suffix(),
+    ))
+}
+
 fn initialize(params: &Value) -> Value {
     let version = params
         .get("protocolVersion")
@@ -359,7 +423,7 @@ fn initialize(params: &Value) -> Value {
         "protocolVersion": version,
         "capabilities": { "tools": { "listChanged": false } },
         "serverInfo": { "name": "lcw-mcp", "version": env!("CARGO_PKG_VERSION") },
-        "instructions": "Livewalk call-graph navigation. Prefer `span` (exact file:start-end of a definition) and `explain` (callers/callees with call sites) over reading whole files; use `impact` before changing a function, `search_symbol` when unsure of a name, `crates` for the workspace's crate structure, `advise` (with `exclude_tests: true`) for ranked improvement findings. Every tool takes `repo` (absolute path). Results are schema-1 JSON; lists cut by the token budget carry `<list>_more: N`.",
+        "instructions": "Livewalk call-graph navigation. Call `languages` first when unsure the repo's language is supported (`supported: []` means read files instead). Prefer `span` (exact file:start-end of a definition) and `explain` (callers/callees with call sites) over reading whole files; use `impact` before changing a function, `walk` to follow a process end to end, `search_symbol` when unsure of a name, `crates` for the workspace's crate structure, `api` for what a crate or module exposes (start here in a facade crate), `advise` (with `exclude_tests: true`) for ranked improvement findings. Every tool takes `repo` (absolute path). Results are schema-1 JSON; lists cut by the token budget carry `<list>_more: N`.",
     })
 }
 
@@ -445,6 +509,15 @@ fn tool_list() -> Vec<Value> {
         })
     };
     vec![
+        json!({
+            "name": "languages",
+            "description": "Call this first: does `lcw` understand this repo? Returns `supported` (languages with files), `unsupported` (source extensions with no adapter, e.g. java) and `default`. `supported: []` means do not use the other tools here, read files and grep instead. When another tool finds no files for its language it answers the `unsupported_language` error with the same lists.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "repo": { "type": "string", "description": "Absolute path to the repository root." } },
+                "required": ["repo"],
+            },
+        }),
         tool(
             "explain",
             "One symbol's card: definition location and span, metrics, direct callers and callees with call sites.",
@@ -467,6 +540,12 @@ fn tool_list() -> Vec<Value> {
             "impact",
             "Blast radius before a change: transitive callers up to `depth` (default 3) with counts per depth, files touched, entry points reached, and file:line + call site per caller.",
             json!({ "symbol": symbol, "depth": { "type": "integer", "minimum": 1 } }),
+            &["symbol"],
+        ),
+        tool(
+            "walk",
+            "Guided walkthrough from a symbol: the route the code runs as ordered `steps` (one per function, in call order), each with `at`, `depth`, `parent` (index of its caller step) and `site`; repeats and trivial leaves are listed in the caller's `folded`, and external calls only counted in `folded_external`. `cut` counts steps past `max_steps` (default 40). Read a process end to end, then `span` the steps you need.",
+            json!({ "symbol": symbol, "max_steps": { "type": "integer", "minimum": 1 }, "depth": { "type": "integer", "minimum": 1, "description": "Call levels to follow (default 6)." } }),
             &["symbol"],
         ),
         tool(
@@ -518,6 +597,21 @@ fn tool_list() -> Vec<Value> {
             "crates",
             "Rust workspace crate view: per-crate lines/functions, deps, cross-crate call counts, rebuild blast radius (`rebuild` = crates recompiled when it changes), dependency `depth`, the `critical_path`, and crates no shipped binary builds (`not_shipped`, usage `dev_only` = only tests/examples).",
             json!({}),
+            &[],
+        ),
+        tool(
+            "cfg",
+            "Control flow of one function (Rust): boxes (entry, exit, block, branch, loop, return, panic) with `lines`, a `label` (condition, pattern, value), the `calls` in each block and their graph `callees`, and arrows (next, true, false, arm, back, break, continue, error for `?`). Read a function's paths without reading the whole body.",
+            json!({ "symbol": { "type": "string" } }),
+            &["symbol"],
+        ),
+        tool(
+            "api",
+            "A module's public API: its own public functions and types plus what it re-exports with `pub use`, each with kind (function/type/module/item), path, function count, `at` and the `via` pub use line. Where to start in a facade crate whose lib.rs has no functions. Without `module`, lists the modules.",
+            json!({
+                "module": { "type": "string", "description": "Module path, e.g. `garust_core` or `garust_core::pga` (a crate name's `-` is fine)." },
+                "limit": { "type": "integer", "minimum": 1, "description": "Max names (default 60)." },
+            }),
             &[],
         ),
         tool(

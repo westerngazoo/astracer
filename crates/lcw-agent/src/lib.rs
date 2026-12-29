@@ -14,6 +14,7 @@
 //! Like every front end this crate renders; all traversal is `lcw-query`'s.
 
 pub mod advise;
+pub mod cfg;
 pub mod crates;
 pub mod json;
 
@@ -106,6 +107,21 @@ pub fn resolve_config(path: &Path, opts: &LoadOptions) -> Result<Config> {
         config.adapter.language = lang;
     }
     Ok(config)
+}
+
+/// If `e` is the engine's "no source files" failure, what the repository
+/// holds instead (the root it searched, and its [`LanguageScan`]). This is the
+/// one place both front ends turn that failure into the "unsupported
+/// language" signal; `None` for every other error.
+pub fn unsupported_language_scan(
+    e: &anyhow::Error,
+) -> Option<(std::path::PathBuf, lcw_engine::LanguageScan)> {
+    let lcw_engine::EngineError::NoFiles(root) = e.downcast_ref::<lcw_engine::EngineError>()?
+    else {
+        return None;
+    };
+    let scan = lcw_engine::scan_languages(root).ok()?;
+    Some((root.clone(), scan))
 }
 
 /// Load `path`'s graph: from a fresh store when `use_cache`, else (or when

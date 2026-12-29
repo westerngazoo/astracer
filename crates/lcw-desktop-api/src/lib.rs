@@ -73,6 +73,20 @@ pub struct AnalyzeArgs {
     pub language: Option<String>,
 }
 
+/// Arguments for the `control_flow` command / `controlFlow` request: the
+/// diagram of one function (ADR 0002).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ControlFlowArgs {
+    /// The analyzed repository root.
+    pub path: String,
+    /// The function's exact qualified name in the graph.
+    pub symbol: String,
+    /// The graph's language (as in [`AnalyzeArgs::language`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+}
+
 /// One language the repo scanner found (or the config default).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

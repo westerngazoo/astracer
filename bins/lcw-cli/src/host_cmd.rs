@@ -68,9 +68,22 @@ pub struct LanguagesArgs {
     /// Path to the repository (defaults to the current directory).
     path: Option<PathBuf>,
 
-    /// Emit `[{"id", "label"}]` JSON.
+    /// Emit `{"schema", "supported": [{"id","label","files"}],
+    /// "unsupported": [{"ext","files"}], "default"}` JSON.
     #[arg(long)]
     json: bool,
+
+    /// Print one line (`supported: rust (31 files); unsupported: java (4
+    /// files)`) and exit 0 when a supported language has files, 3 when none
+    /// does. Exit 3 means: do not use `lcw` here, use the normal flow.
+    #[arg(long, conflicts_with_all = ["json", "choices"])]
+    check: bool,
+
+    /// The editor pickers' format: `[{"id","label"}]`, falling back to the
+    /// configured default language when nothing is detected. Not for agents:
+    /// use `--json` or `--check`, which never claim a language the repo lacks.
+    #[arg(long, conflicts_with = "json")]
+    choices: bool,
 }
 
 #[derive(Debug, Args)]
@@ -146,12 +159,28 @@ pub fn run_snippet(args: SnippetArgs) -> Result<()> {
 }
 
 pub fn run_languages(args: LanguagesArgs) -> Result<()> {
-    let langs = host::discover_language_choices(&path_string(args.path)).map_err(|e| anyhow!(e))?;
-    if args.json {
+    let path = path_string(args.path);
+    if args.choices {
+        let langs = host::discover_language_choices(&path).map_err(|e| anyhow!(e))?;
         return print_json(&langs);
     }
-    for l in &langs {
-        println!("{}\t{}", l.id, l.label);
+    let root = PathBuf::from(&path)
+        .canonicalize()
+        .with_context(|| format!("repository path {path} does not exist"))?;
+    let scan = lcw_engine::scan_languages(&root)?;
+    if args.check {
+        println!("{}", scan.describe());
+        return match lcw_engine::verdict(&scan) {
+            lcw_engine::Verdict::Supported => Ok(()),
+            lcw_engine::Verdict::Unsupported => Err(crate::NoSupportedLanguage.into()),
+        };
+    }
+    if args.json {
+        let default = lcw_config::Config::resolve(None, &root)?.adapter.language;
+        return print_json(&lcw_agent::json::languages(&scan, default.cache_suffix()));
+    }
+    for (l, _) in &scan.supported {
+        println!("{}\t{}", l.cache_suffix(), l.label());
     }
     Ok(())
 }

@@ -78,10 +78,13 @@ pub fn exclude(graph: CodeGraph, ex: Exclusions) -> CodeGraph {
             Some(e)
         })
         .collect();
+    // Re-exports are not nodes; the file table is kept whole, so their spans
+    // stay valid.
     CodeGraph::from_snapshot(GraphSnapshot {
         files: snap.files,
         nodes,
         edges,
+        exports: snap.exports,
     })
 }
 

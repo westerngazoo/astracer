@@ -1,7 +1,7 @@
 import * as vscode from "vscode";
 
-import { repoRootFor, SymbolCache } from "./nav";
-import { callersTitle } from "./protocol";
+import { queryTargetFor, SymbolCache } from "./nav";
+import { callersTitle, VSCODE_LANGUAGE_IDS } from "./protocol";
 
 /**
  * `N callers · impact` above every function, from one `lcw symbols` call per
@@ -24,9 +24,9 @@ export class CallersCodeLens implements vscode.CodeLensProvider {
     if (!cfg.get<boolean>("codeLens")) {
       return [];
     }
-    const langs = cfg.get<string[]>("codeLensLanguages") ?? ["rust"];
-    const root = repoRootFor(doc.uri);
-    if (!root || !langs.includes(doc.languageId)) {
+    const langs = cfg.get<string[]>("codeLensLanguages") ?? Object.values(VSCODE_LANGUAGE_IDS).flat();
+    const target = queryTargetFor(doc.uri);
+    if (!target || !langs.includes(doc.languageId)) {
       return [];
     }
     let symbols;
@@ -46,13 +46,13 @@ export class CallersCodeLens implements vscode.CodeLensProvider {
           title: callersTitle(s.fan_in),
           tooltip: `Callers of ${s.qualified_name} (jump to a call site)`,
           command: "livewalk.showCallers",
-          arguments: [root, s.qualified_name],
+          arguments: [target, s.qualified_name],
         }),
         new vscode.CodeLens(range, {
           title: "impact",
           tooltip: `Transitive callers of ${s.qualified_name} (blast radius)`,
           command: "livewalk.showImpact",
-          arguments: [root, s.qualified_name],
+          arguments: [target, s.qualified_name],
         }),
       );
     }

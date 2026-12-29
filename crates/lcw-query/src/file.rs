@@ -125,6 +125,32 @@ pub fn focus_target(
     None
 }
 
+/// The module whose `pub use` items are written in `file`, for a file with no
+/// functions of its own: a facade's `lib.rs` is all re-exports, and its
+/// public API (see [`crate::public_api`]) is where to start instead of a
+/// function. `file` is resolved as in [`focus_target`]; `None` when the file
+/// declares no re-exports.
+pub fn file_module(graph: &CodeGraph, repo_root: &str, file: &str) -> Option<String> {
+    let rel = repo_relative(repo_root, file);
+    for f in [rel.as_str(), file] {
+        let want = normalize(f);
+        let ids: Vec<FileId> = graph
+            .files()
+            .filter(|(_, p)| normalize(&display_path(p)) == want)
+            .map(|(id, _)| id)
+            .collect();
+        let found = graph
+            .exports()
+            .iter()
+            .find(|e| ids.contains(&e.span.file()))
+            .map(|e| e.module.clone());
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
+}
+
 /// The definition in `file` an editor's live symbol names, matched by name
 /// rather than line (the graph's lines are those of the last analyze, the
 /// editor's those of the buffer): among definitions called `name`, the one
@@ -337,6 +363,29 @@ mod tests {
         assert_eq!(repo_relative("C:\\r", "C:\\r\\src\\a.rs"), "src/a.rs");
         assert_eq!(repo_relative("/r", "/rx/a.rs"), "/rx/a.rs");
         assert_eq!(repo_relative("", "src/a.rs"), "src/a.rs");
+    }
+
+    #[test]
+    fn a_re_export_only_file_names_its_module() {
+        let mut g = app_graph();
+        let lib = g.intern_file("crates/facade/src/lib.rs");
+        g.add_export(lcw_core::ReExport {
+            module: "facade".into(),
+            name: "parse".into(),
+            target: "app::core::parse".into(),
+            span: lcw_core::SourceSpan::new(lib, 3, 0, 3, 30),
+        });
+        assert_eq!(
+            file_module(&g, "/r", "/r/crates/facade/src/lib.rs").as_deref(),
+            Some("facade")
+        );
+        assert_eq!(
+            file_module(&g, "", "crates/facade/src/lib.rs").as_deref(),
+            Some("facade")
+        );
+        // A file without re-exports, known or not, names no module.
+        assert_eq!(file_module(&g, "/r", "/r/src/core.rs"), None);
+        assert_eq!(file_module(&g, "/r", "/r/src/missing.rs"), None);
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //!
 //! A standalone front end over `lcw-engine`, driven by `livewalk.toml`
 //! (Manifesto: CLI guided by config files). The navigation commands
-//! (`explain`, `flow`, `outline`, `entries`, `calls`, `callers`, `impact`,
+//! (`explain`, `flow`, `outline`, `entries`, `calls`, `callers`, `impact`, `walk`,
 //! `span`, `search`) are thin renderers over `lcw-query`, the same traversal
 //! code the viewers use; their `--json` is the schema-1 contract from
 //! `lcw-agent`, shared with the `lcw-mcp` server.
@@ -88,12 +88,29 @@ impl std::fmt::Display for Reported {
 
 impl std::error::Error for Reported {}
 
+/// The repository has no language `lcw` supports (already reported on
+/// stdout): exit 3, which means "use the normal flow", not "try again".
+#[derive(Debug)]
+struct NoSupportedLanguage;
+
+impl std::fmt::Display for NoSupportedLanguage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("no supported language")
+    }
+}
+
+impl std::error::Error for NoSupportedLanguage {}
+
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Analyze a repository and emit a report or graph.
     Analyze(AnalyzeArgs),
     /// Explain one symbol: its metrics, callers (inputs) and callees (outputs).
     Explain(ExplainArgs),
+    /// The control flow of one function: where it branches, loops, returns
+    /// early or bails out with `?`, with the calls on each path (a diagram's
+    /// boxes and arrows; Rust only for now).
+    Cfg(CfgArgs),
     /// Trace the shortest call path(s) from an entry point to a target symbol.
     Flow(FlowArgs),
     /// Print the code hierarchy (crate ▸ module ▸ type ▸ function) as a tree.
@@ -104,6 +121,10 @@ enum Command {
     /// The Cargo workspace's crates: size, dependency graph, cross-crate
     /// calls, rebuild blast radius, critical path, crates nothing ships.
     Crates(CratesArgs),
+    /// A module's public API: its own public functions and types plus what
+    /// it re-exports with `pub use`. Where to start in a facade crate whose
+    /// `lib.rs` has no functions. Without a module, lists the modules.
+    Api(ApiArgs),
     /// Ranked improvement findings (P0/P1/P2) with file:line and evidence:
     /// async code blocking on I/O, N+1 loops, I/O hot paths, god types,
     /// oversized files, crate rebuild blast radius, unshipped crates,
@@ -117,6 +138,10 @@ enum Command {
     /// Blast radius: transitive callers up to `--depth`, with counts per
     /// depth, files touched and entry points reached.
     Impact(ImpactArgs),
+    /// Guided walkthrough: the route a symbol runs, one step per function in
+    /// the order the code calls them; externals, repeats and trivial leaves
+    /// are folded into the step that calls them.
+    Walk(WalkArgs),
     /// Exact definition range `file:start-end` (attributes and docs
     /// included); `--code` prints just those lines.
     Span(SpanArgs),
@@ -131,7 +156,8 @@ enum Command {
     ViewData(host_cmd::ViewDataArgs),
     /// Source lines around a span, as the UI's Code tab shows them.
     Snippet(host_cmd::SnippetArgs),
-    /// Fast-mode languages detected in a repository (by file extension).
+    /// Which languages a repository holds, supported or not (by file
+    /// extension). `--check` exits 3 when `lcw` cannot read the repository.
     Languages(host_cmd::LanguagesArgs),
     /// The LLM prompt for explaining a function, from an `ExplainContext`
     /// JSON on stdin (the UI's Explain button, for hosts that call the LLM).
@@ -368,6 +394,27 @@ struct ImpactArgs {
 }
 
 #[derive(Debug, Args)]
+struct WalkArgs {
+    /// Symbol to start from (substring of a qualified name).
+    symbol: String,
+
+    #[command(flatten)]
+    repo: RepoArgs,
+
+    /// Most steps on the route, the start included.
+    #[arg(long, default_value_t = 40)]
+    max_steps: usize,
+
+    /// How many call levels below the start to follow.
+    #[arg(long, default_value_t = 6)]
+    depth: u32,
+
+    /// Emit JSON.
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Debug, Args)]
 struct SpanArgs {
     /// Symbol to locate (substring of a qualified name).
     symbol: String,
@@ -411,6 +458,19 @@ struct SearchArgs {
     limit: usize,
 
     /// Emit JSON.
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Debug, Args)]
+struct CfgArgs {
+    /// The function: a substring of a qualified name (e.g. `Engine::analyze`).
+    symbol: String,
+
+    #[command(flatten)]
+    repo: RepoArgs,
+
+    /// Emit JSON (boxes, arrows, and each box's callees in the graph).
     #[arg(long)]
     json: bool,
 }
@@ -601,6 +661,24 @@ struct AdviseArgs {
     json: bool,
 }
 
+#[derive(Debug, Args)]
+struct ApiArgs {
+    /// Module path (`garust_core`, `garust_core::pga`, `crate` for a package
+    /// at the repository root); a crate name's `-` may be written as is.
+    module: Option<String>,
+
+    #[command(flatten)]
+    repo: RepoArgs,
+
+    /// Max names to print.
+    #[arg(long, default_value_t = 60)]
+    limit: usize,
+
+    /// Emit JSON.
+    #[arg(long)]
+    json: bool,
+}
+
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum DimensionArg {
     Perf,
@@ -701,11 +779,35 @@ fn main() -> ExitCode {
     match run(Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) if e.is::<Reported>() => ExitCode::from(2),
+        Err(e) if e.is::<NoSupportedLanguage>() => ExitCode::from(3),
+        Err(e) if report_unsupported_language(&e) => ExitCode::from(3),
         Err(e) => {
             eprintln!("Error: {e:?}");
             ExitCode::FAILURE
         }
     }
+}
+
+/// A query that found no files for its language: say what the repository
+/// holds instead (stderr) so the caller can pick `--language` or fall back to
+/// reading files. `false` for every other error.
+fn report_unsupported_language(e: &anyhow::Error) -> bool {
+    let Some((root, scan)) = lcw_agent::unsupported_language_scan(e) else {
+        return false;
+    };
+    eprintln!(
+        "Error: no source files for the selected language under {}\n{}",
+        root.display(),
+        scan.describe()
+    );
+    if lcw_engine::verdict(&scan) == lcw_engine::Verdict::Supported {
+        eprintln!("hint: pass --language <id> to analyze one of the supported languages above");
+    } else {
+        eprintln!(
+            "hint: lcw does not support this repository; use the normal flow (read files, grep)"
+        );
+    }
+    true
 }
 
 fn run(cli: Cli) -> Result<()> {
@@ -721,10 +823,13 @@ fn run(cli: Cli) -> Result<()> {
         Command::Outline(args) => run_outline(args, log, out),
         Command::Entries(args) => run_entries(args, log, out),
         Command::Crates(args) => run_crates(args, log, out),
+        Command::Api(args) => run_api(args, log, out),
+        Command::Cfg(args) => run_cfg(args, log, out),
         Command::Advise(args) => run_advise(args, log, out),
         Command::Calls(args) => run_calls(args, log, out),
         Command::Callers(args) => run_callers(args, log, out),
         Command::Impact(args) => run_impact(args, log, out),
+        Command::Walk(args) => run_walk(args, log, out),
         Command::Span(args) => run_span(args, log, out),
         Command::Search(args) => run_search(args, log, out),
         Command::Symbols(args) => run_symbols(args, log, out),
@@ -887,7 +992,13 @@ fn run_shot(args: ShotArgs, log_override: Option<&str>) -> Result<()> {
                 };
 
                 let anchor = path.first().copied();
-                let (nodes, edges) = lcw_render::highlight(&scene, Some(target_idx), anchor, &path);
+                let (nodes, edges) = lcw_render::highlight(
+                    &scene,
+                    Some(target_idx),
+                    anchor,
+                    &path,
+                    lcw_render::Incident::Both,
+                );
                 scene.nodes = nodes;
                 scene.edges = edges;
 
@@ -1065,7 +1176,16 @@ fn run_graph_info(args: GraphArgs, out: Out) -> Result<()> {
         } else {
             None
         };
-        let fresh = exists && store_is_fresh(&path, &cfg, &db_path);
+        // The engine's check first: a store it cannot read (another store
+        // format, a damaged file) or one written by another extractor version
+        // is stale however new its file time is. Then the file times,
+        // which also cover `livewalk.toml`.
+        let fresh = exists
+            && matches!(
+                lcw_engine::Engine::new(cfg.clone()).staleness(&path),
+                Ok(None)
+            )
+            && store_is_fresh(&path, &cfg, &db_path);
         return out.print_json(&serde_json::json!({
             "store": db_path.display().to_string(),
             "language": cfg.adapter.language.cache_suffix(),
@@ -1125,6 +1245,28 @@ fn emit_store_paths(repo: &Path, cfg: &Config) {
     } else {
         eprintln!("graph store:    (disabled via [graph_store].enabled = false)");
     }
+}
+
+fn run_cfg(args: CfgArgs, log_override: Option<&str>, out: Out) -> Result<()> {
+    let repo = load_repo(&args.repo, log_override)?;
+    let g = &repo.graph;
+    let id = find_symbol(g, &args.symbol, args.json, out)?;
+    let cf = match lcw_agent::cfg::control_flow(&repo, id) {
+        Ok(cf) => cf,
+        Err(e) => {
+            if args.json {
+                out.print_json(&aj::error(e.kind(), &e.message()))?;
+                return Err(Reported.into());
+            }
+            anyhow::bail!(e.message());
+        }
+    };
+    if args.json {
+        out.print_json(&lcw_agent::cfg::control_flow_json(g, id, &cf))?;
+    } else {
+        print!("{}", nav::format_cfg(g, id, &cf));
+    }
+    Ok(())
 }
 
 fn run_explain(args: ExplainArgs, log_override: Option<&str>, out: Out) -> Result<()> {
@@ -1191,6 +1333,35 @@ fn run_impact(args: ImpactArgs, log_override: Option<&str>, out: Out) -> Result<
         print!(
             "{}",
             lcw_agent::fit_text(out.budget, args.limit, |l| nav::format_impact(g, &imp, l))
+        );
+    }
+    Ok(())
+}
+
+fn run_walk(args: WalkArgs, log_override: Option<&str>, out: Out) -> Result<()> {
+    let repo = load_repo(&args.repo, log_override)?;
+    let g = &repo.graph;
+    let root = find_symbol(g, &args.symbol, args.json, out)?;
+    let opts = lcw_query::WalkOptions {
+        max_steps: args.max_steps,
+        max_depth: args.depth,
+        ..Default::default()
+    };
+    let walk = lcw_query::walkthrough(g, root, &opts).with_context(|| {
+        format!(
+            "{} is external: no code to walk",
+            g.node(root).qualified_name
+        )
+    })?;
+    if args.json {
+        let v = lcw_agent::fit_json(out.budget, |l| aj::walk(g, &walk, l));
+        out.print_json(&v)?;
+    } else {
+        print!(
+            "{}",
+            lcw_agent::fit_text(out.budget, walk.steps.len(), |l| nav::format_walk(
+                g, &walk, l
+            ))
         );
     }
     Ok(())
@@ -1540,6 +1711,51 @@ fn run_advise(mut args: AdviseArgs, log_override: Option<&str>, out: Out) -> Res
             lcw_agent::fit_text(out.budget, args.limit, |l| {
                 lcw_agent::advise::advise_text(&findings, l)
             })
+        );
+    }
+    Ok(())
+}
+
+fn run_api(args: ApiArgs, log_override: Option<&str>, out: Out) -> Result<()> {
+    let repo = load_repo(&args.repo, log_override)?;
+    let g = &repo.graph;
+    let modules = lcw_query::api_modules(g);
+    let Some(query) = args.module else {
+        if args.json {
+            out.print_json(&serde_json::json!({ "schema": 1, "modules": modules }))?;
+        } else {
+            println!("modules with a public API (lcw api <module>):");
+            for m in &modules {
+                println!("  {m}");
+            }
+        }
+        return Ok(());
+    };
+    let module = query.replace('-', "_");
+    let Some(api) = lcw_query::public_api(g, &module) else {
+        // Modules containing the query first, then the rest.
+        let (mut near, rest): (Vec<String>, Vec<String>) = modules
+            .into_iter()
+            .partition(|m| m.contains(module.as_str()));
+        near.extend(rest);
+        near.truncate(lcw_agent::MAX_CANDIDATES);
+        if args.json {
+            out.print_json(&aj::api_not_found(&query, &near))?;
+        } else {
+            println!(
+                "no module {query:?} in the graph; modules: {}",
+                near.join(", ")
+            );
+        }
+        return Err(Reported.into());
+    };
+    if args.json {
+        let v = lcw_agent::fit_json(out.budget, |l| aj::public_api(g, &api, args.limit.min(l)));
+        out.print_json(&v)?;
+    } else {
+        print!(
+            "{}",
+            lcw_agent::fit_text(out.budget, args.limit, |l| nav::format_api(g, &api, l))
         );
     }
     Ok(())

@@ -655,7 +655,13 @@ impl App {
             gfx.renderer.set_edges(&gfx.device, &self.scene.edges);
             return;
         }
-        let (nodes, edges) = highlight(&self.scene, self.sel.selected, self.sel.anchor, &path);
+        let (nodes, edges) = highlight(
+            &self.scene,
+            self.sel.selected,
+            self.sel.anchor,
+            &path,
+            crate::Incident::Both,
+        );
         gfx.renderer.set_nodes(&gfx.device, &nodes);
         gfx.renderer.set_edges(&gfx.device, &edges);
     }

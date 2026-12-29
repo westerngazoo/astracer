@@ -87,8 +87,8 @@ before changing a signature. Read the returned range, not the whole file.
 - CLI paths (text and JSON) are relative to the analyzed repository root,
   whatever the current directory: `lcw span X --path /abs/repo` prints
   `src/lib.rs:10-20`, not an absolute or `../`-prefixed path. Pass
-  `--absolute-paths` to get absolute paths instead. (The MCP server always
-  returns absolute paths, see below.)
+  `--absolute-paths` to get absolute paths instead. The MCP server does the
+  same, with `absolute_paths: true` as the opt-out (see below).
 - `--budget <tokens>` shrinks lists until the output fits (about 4 bytes per
   token); a cut list gets a sibling `"<list>_more": N` in JSON and
   `... +N more` in text. `--compact` = a 1500-token budget. Both are global
@@ -146,7 +146,8 @@ optional `language` (`rust`, `typescript`, `python`, `go`, `cpp`), `budget`
 `exclude_tests` / `keep_examples` (drop test / example code). It
 keeps each repo's graph in memory and re-checks source mtimes at most every
 2 seconds, so repeated questions are answered from memory. Paths in results
-are absolute. Set `LCW_MCP_LOG=info` to log tool timings to stderr.
+are relative to `repo`; pass `absolute_paths: true` for absolute ones. Set
+`LCW_MCP_LOG=info` to log tool timings to stderr.
 
 Tools: `languages` (`{repo}` only; the same JSON as `lcw languages --json`),
 `explain`, `callers`, `callees`, `impact`, `span`, `flow`, `outline`,

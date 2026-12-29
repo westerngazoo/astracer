@@ -22,6 +22,45 @@ fn fixture() -> (std::path::PathBuf, std::path::PathBuf) {
     (repo, base.join("cache"))
 }
 
+/// Send `msgs` to a fresh `lcw-mcp` (one per line), close stdin and return
+/// every reply line.
+fn exchange(cache: &std::path::Path, msgs: &[Value]) -> Vec<Value> {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_lcw-mcp"))
+        .env("LIVEWALK_CACHE_HOME", cache)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn lcw-mcp");
+    {
+        let stdin = child.stdin.as_mut().unwrap();
+        for m in msgs {
+            writeln!(stdin, "{m}").unwrap();
+        }
+    }
+    drop(child.stdin.take());
+    let replies = BufReader::new(child.stdout.take().unwrap())
+        .lines()
+        .map(|l| serde_json::from_str(&l.unwrap()).unwrap())
+        .collect();
+    assert!(child.wait().unwrap().success());
+    replies
+}
+
+fn call(id: u64, name: &str, args: Value) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": name, "arguments": args } })
+}
+
+/// The parsed JSON text of tool reply `id`, and its `isError` flag.
+fn tool_json(replies: &[Value], id: u64) -> (Value, bool) {
+    let r = &replies.iter().find(|r| r["id"] == id).unwrap()["result"];
+    let text = r["content"][0]["text"].as_str().unwrap();
+    (
+        serde_json::from_str(text).unwrap(),
+        r["isError"].as_bool().unwrap(),
+    )
+}
+
 #[test]
 fn initialize_list_and_call_tools_over_stdio() {
     let (repo, cache) = fixture();
@@ -30,15 +69,6 @@ fn initialize_list_and_call_tools_over_stdio() {
     std::fs::create_dir_all(&java).unwrap();
     std::fs::write(java.join("A.java"), "class A {}").unwrap();
     let java_s = java.to_string_lossy().into_owned();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_lcw-mcp"))
-        .env("LIVEWALK_CACHE_HOME", &cache)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn lcw-mcp");
-
-    let call = |id: u64, name: &str, args: Value| json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": name, "arguments": args } });
     let msgs = [
         json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "test", "version": "0" } } }),
         json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
@@ -63,30 +93,11 @@ fn initialize_list_and_call_tools_over_stdio() {
         call(12, "languages", json!({ "repo": java_s })),
         call(13, "span", json!({ "repo": java_s, "symbol": "A" })),
     ];
-    {
-        let stdin = child.stdin.as_mut().unwrap();
-        for m in &msgs {
-            writeln!(stdin, "{m}").unwrap();
-        }
-    }
-    drop(child.stdin.take());
-
-    let replies: Vec<Value> = BufReader::new(child.stdout.take().unwrap())
-        .lines()
-        .map(|l| serde_json::from_str(&l.unwrap()).unwrap())
-        .collect();
-    assert!(child.wait().unwrap().success());
+    let replies = exchange(&cache, &msgs);
     // The notification gets no reply.
     assert_eq!(replies.len(), 13, "{replies:#?}");
     let by_id = |id: u64| replies.iter().find(|r| r["id"] == id).unwrap();
-    let tool_json = |id: u64| -> (Value, bool) {
-        let r = &by_id(id)["result"];
-        let text = r["content"][0]["text"].as_str().unwrap();
-        (
-            serde_json::from_str(text).unwrap(),
-            r["isError"].as_bool().unwrap(),
-        )
-    };
+    let tool_json = |id: u64| tool_json(&replies, id);
 
     let init = &by_id(1)["result"];
     assert_eq!(init["protocolVersion"], "2025-06-18");
@@ -130,7 +141,7 @@ fn initialize_list_and_call_tools_over_stdio() {
         .as_str()
         .unwrap()
         .ends_with("inc"));
-    assert!(explain["at"].as_str().unwrap().ends_with("src/lib.rs:6"));
+    assert_eq!(explain["at"], "src/lib.rs:6", "relative to `repo`");
 
     let (span, _) = tool_json(4);
     assert_eq!(
@@ -261,4 +272,55 @@ fn cfg_honors_the_token_budget_and_marks_a_cut_diagram() {
     let whole: Value = serde_json::from_str(&text(3)).unwrap();
     assert!(whole.get("nodes_more").is_none(), "{whole}");
     assert!(whole["nodes"].as_array().unwrap().len() > cut["nodes"].as_array().unwrap().len());
+}
+
+/// Paths are relative to `repo` by default (span and flow included), and
+/// absolute with `absolute_paths: true`; reading code works with both.
+#[test]
+fn paths_are_repo_relative_unless_absolute_paths() {
+    let (repo, cache) = fixture();
+    let repo_s = repo.to_string_lossy().into_owned();
+    let abs_file = repo.canonicalize().unwrap().join("src").join("lib.rs");
+    let abs_file = lcw_core::display_path(&abs_file);
+    let msgs = [
+        call(1, "span", json!({ "repo": repo_s, "symbol": "helper" })),
+        call(
+            2,
+            "flow",
+            json!({ "repo": repo_s, "to": "helper", "snippets": true }),
+        ),
+        call(
+            3,
+            "span",
+            json!({ "repo": repo_s, "symbol": "helper", "code": true, "absolute_paths": true }),
+        ),
+        call(
+            4,
+            "explain",
+            json!({ "repo": repo_s, "symbol": "helper", "absolute_paths": true }),
+        ),
+    ];
+    let replies = exchange(&cache, &msgs);
+
+    let (span, err) = tool_json(&replies, 1);
+    assert!(!err, "{span}");
+    assert_eq!(span["file"], "src/lib.rs", "{span}");
+
+    let (flow, err) = tool_json(&replies, 2);
+    assert!(!err, "{flow}");
+    let text = flow.to_string();
+    assert!(text.contains("src/lib.rs"), "{flow}");
+    assert!(!text.contains(&abs_file), "no absolute path: {flow}");
+    assert!(text.contains("helper(x) + 1"), "snippets read: {flow}");
+
+    let (span, err) = tool_json(&replies, 3);
+    assert!(!err, "{span}");
+    assert_eq!(span["file"], abs_file.as_str(), "{span}");
+    assert_eq!(span["code"], "fn helper(x: i32) -> i32 {\n    x\n}");
+
+    let (explain, err) = tool_json(&replies, 4);
+    assert!(!err, "{explain}");
+    assert_eq!(explain["at"], format!("{abs_file}:6"));
+
+    let _ = std::fs::remove_dir_all(repo.parent().unwrap());
 }

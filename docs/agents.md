@@ -92,7 +92,12 @@ before changing a signature. Read the returned range, not the whole file.
 - `--budget <tokens>` shrinks lists until the output fits (about 4 bytes per
   token); a cut list gets a sibling `"<list>_more": N` in JSON and
   `... +N more` in text. `--compact` = a 1500-token budget. Both are global
-  flags: `lcw --compact explain X --json`.
+  flags: `lcw --compact explain X --json`. `--budget 0` is unlimited.
+  `outline` and `entries` print the whole repository when unbounded (`outline`
+  is about 57k tokens on a mid-size repo), so when stdout is not a terminal
+  (an agent's pipe) they default to 1500 tokens. An outline that does not fit
+  collapses deeper scopes and ends with `… +N more line(s) collapsed`; narrow
+  with `--filter` or `--depth`, or pass `--budget 0` for everything.
 - JSON is single-line; add the global `--pretty` to indent it for humans.
 - `lcw flow X --snippets` prints each hop's source under it,
   numbered and clipped to `--snippet-lines` (default 15); add `--json` to get
@@ -176,7 +181,10 @@ Nodes are `entry`, `exit`, `block`, `branch`, `loop`, `return`, `panic`, each
 with `lines`, a `label` (condition, pattern, returned value), the `calls`
 written in it and their graph `callees`; edges are `next`, `true`, `false`,
 `arm` (with the pattern), `back`, `break`, `continue` and `error` (a `?`).
-Another language answers `unavailable` (exit 2).
+Another language answers `unavailable` (exit 2). A diagram over the token
+budget (MCP default 4000) keeps its first boxes and the edges between them and
+says so: `"truncated": true` and `"nodes_more": N`. Pass `budget: 0` (or
+`--budget 0`) for the whole diagram.
 
 `advise` (CLI `lcw advise [path] [--dimension perf|composability|incrementality|scalability|all] [--exclude-tests] [--limit N] [--json]`)
 returns ranked findings: `{"schema":1,"counts":{"P0":2,"P1":13,"P2":5},"findings":[…]}`,

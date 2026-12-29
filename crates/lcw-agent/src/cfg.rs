@@ -135,11 +135,41 @@ pub fn control_flow_view(g: &CodeGraph, id: NodeId, cf: &ControlFlow) -> Control
     }
 }
 
-/// `cfg` JSON: a schema-1 [`ControlFlowView`]. Not cut by a token budget: a
-/// diagram with missing boxes would lie about its paths (the builder
-/// already caps it at 200 boxes).
+/// `cfg` JSON: a schema-1 [`ControlFlowView`], whole.
 pub fn control_flow_json(g: &CodeGraph, id: NodeId, cf: &ControlFlow) -> Value {
-    with_schema(serde_json::to_value(control_flow_view(g, id, cf)).unwrap_or(Value::Null))
+    control_flow_json_fit(g, id, cf, None)
+}
+
+/// `cfg` JSON under a token `budget` (`None`: whole). A diagram that does not
+/// fit keeps its first boxes and the edges between them, and says so: it
+/// carries `truncated: true` and `nodes_more: N`, so a reader never mistakes a
+/// cut diagram for a whole one (same marker as the builder's 200-box cap).
+pub fn control_flow_json_fit(
+    g: &CodeGraph,
+    id: NodeId,
+    cf: &ControlFlow,
+    budget: Option<usize>,
+) -> Value {
+    let view = control_flow_view(g, id, cf);
+    crate::fit_json(budget, |keep| cut_view(&view, keep))
+}
+
+/// `view` as schema-1 JSON with at most `keep` boxes.
+fn cut_view(view: &ControlFlowView, keep: usize) -> Value {
+    if keep >= view.nodes.len() {
+        return with_schema(serde_json::to_value(view).unwrap_or(Value::Null));
+    }
+    let mut cut = view.clone();
+    cut.nodes.truncate(keep);
+    let kept: Vec<u32> = cut.nodes.iter().map(|n| n.id).collect();
+    cut.edges
+        .retain(|e| kept.contains(&e.from) && kept.contains(&e.to));
+    cut.truncated = true;
+    let mut v = with_schema(serde_json::to_value(&cut).unwrap_or(Value::Null));
+    if let Some(o) = v.as_object_mut() {
+        o.insert("nodes_more".into(), (view.nodes.len() - keep).into());
+    }
+    v
 }
 
 #[cfg(test)]
@@ -174,6 +204,42 @@ mod tests {
             end_line: end,
             calls: vec![],
         }
+    }
+
+    #[test]
+    fn a_diagram_over_budget_keeps_its_first_boxes_and_says_how_many_are_missing() {
+        let mut g = CodeGraph::new();
+        let f = def(&mut g, "crate::f", 1);
+        let cf = ControlFlow {
+            function: "f".into(),
+            start_line: 1,
+            end_line: 90,
+            nodes: (0..80).map(|i| boxed(i, 2 + i, 2 + i)).collect(),
+            edges: (0..79)
+                .map(|i| lcw_core::CfgEdge {
+                    from: i,
+                    to: i + 1,
+                    kind: lcw_core::CfgEdgeKind::Next,
+                    label: None,
+                })
+                .collect(),
+            truncated: false,
+        };
+        let whole = control_flow_json_fit(&g, f, &cf, None);
+        assert_eq!(whole["nodes"].as_array().unwrap().len(), 80);
+        assert!(whole.get("nodes_more").is_none() && whole.get("truncated").is_none());
+
+        let cut = control_flow_json_fit(&g, f, &cf, Some(300));
+        let kept = cut["nodes"].as_array().unwrap().len();
+        assert!(kept < 80, "{kept}");
+        assert_eq!(cut["truncated"], true);
+        assert_eq!(cut["nodes_more"], 80 - kept);
+        // No edge points at a box that was cut.
+        assert!(cut["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["to"].as_u64().unwrap() < kept as u64));
     }
 
     #[test]

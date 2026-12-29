@@ -293,7 +293,7 @@ impl Server {
                 let id = find(g, req_str(args, "symbol")?)?;
                 let cf = lcw_agent::cfg::control_flow(repo, id)
                     .map_err(|e| ToolError(json::error(e.kind(), &e.message())))?;
-                Ok(lcw_agent::cfg::control_flow_json(g, id, &cf))
+                Ok(lcw_agent::cfg::control_flow_json_fit(g, id, &cf, budget))
             }
             "api" => {
                 let modules = lcw_query::api_modules(g);
@@ -432,7 +432,7 @@ fn initialize(params: &Value) -> Value {
         "protocolVersion": version,
         "capabilities": { "tools": { "listChanged": false } },
         "serverInfo": { "name": "lcw-mcp", "version": env!("CARGO_PKG_VERSION") },
-        "instructions": "Livewalk call-graph navigation. Call `languages` first when unsure the repo's language is supported (`supported: []` means read files instead). Prefer `span` (exact file:start-end of a definition) and `explain` (callers/callees with call sites) over reading whole files; use `impact` before changing a function, `walk` to follow a process end to end, `search_symbol` when unsure of a name, `crates` for the workspace's crate structure, `api` for what a crate or module exposes (start here in a facade crate), `advise` (with `exclude_tests: true`) for ranked improvement findings. Every tool takes `repo` (absolute path); file paths in results are relative to it unless `absolute_paths: true`. Results are schema-1 JSON; lists cut by the token budget carry `<list>_more: N`.",
+        "instructions": "Livewalk call-graph navigation. Call `languages` first when unsure the repo's language is supported (`supported: []` means read files instead). Prefer `span` (exact file:start-end of a definition) and `explain` (callers/callees with call sites) over reading whole files; use `impact` before changing a function, `walk` to follow a process end to end, `search_symbol` when unsure of a name, `crates` for the workspace's crate structure, `api` for what a crate or module exposes (start here in a facade crate), `advise` (with `exclude_tests: true`) for ranked improvement findings. Every tool takes `repo` (absolute path). Results are schema-1 JSON; lists cut by the token budget carry `<list>_more: N` (a cut `cfg` diagram carries `truncated` and `nodes_more`); pass `budget: 0` only when you need the whole result.",
     })
 }
 

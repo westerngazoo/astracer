@@ -16,23 +16,18 @@ Measured with `lcw 0.1.1` on this repo (bytes, about 4 per token):
   of its 14 KB).
 
 ## What to do
-1. `outline` and `entries` get a default budget (1500 tokens) when no `--budget`
-   is given and stdout is not a terminal. An explicit `--budget 0` keeps
-   unlimited. The cut must say how much was dropped (`… +N more`), as other lists
-   do.
+Parts 1 and 3 landed (default cap for `outline`/`entries`; `cfg` honors the budget:
+the MCP `callees`/`advise` and the CLI `calls`/`advise` already did). Left:
+
 2. MCP tools `explain`, `callers`, `callees`, `impact`, `walk` accept
    `format: "text" | "json"` and default to `"text"` (the same text the CLI
    prints). JSON stays one argument away; error objects stay JSON.
-3. Make `cfg`, `calls`/`callees` and `advise` honor the budget through
-   `fit_json`, like the other tools.
 4. `advise`: print each kind's `why`/`fix` once (a `kinds` table) and reference
    it from the findings.
 
 ## Done when
-- `lcw outline` piped to a file for this repo is at most 8 KB, with a `+N more`
-  line; `lcw outline --budget 0` is unchanged.
-- A stdio test checks that `explain` returns text by default, JSON with
-  `format: "json"`, and that `cfg` on a large function is within the budget.
+- A stdio test checks that `explain` returns text by default and JSON with
+  `format: "json"`.
 - Each new test fails if its change is reverted.
 - `docs/agents.md` states the new defaults.
 

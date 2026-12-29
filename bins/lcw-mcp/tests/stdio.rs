@@ -206,3 +206,59 @@ fn initialize_list_and_call_tools_over_stdio() {
 
     let _ = std::fs::remove_dir_all(repo.parent().unwrap());
 }
+
+#[test]
+fn cfg_honors_the_token_budget_and_marks_a_cut_diagram() {
+    let (repo, cache) = fixture();
+    let mut src = String::from("pub fn big(x: i32) -> i32 {\n    let mut t = 0;\n");
+    for i in 0..120 {
+        src.push_str(&format!("    if x > {i} {{\n        t += {i};\n    }}\n"));
+    }
+    src.push_str("    t\n}\n");
+    std::fs::write(repo.join("src/big.rs"), src).unwrap();
+    let repo_s = repo.to_string_lossy().into_owned();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_lcw-mcp"))
+        .env("LIVEWALK_CACHE_HOME", &cache)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn lcw-mcp");
+    let call = |id: u64, args: Value| json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": "cfg", "arguments": args } });
+    {
+        let stdin = child.stdin.as_mut().unwrap();
+        let init = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "test", "version": "0" } } });
+        for m in [
+            init,
+            call(2, json!({ "repo": repo_s, "symbol": "big" })),
+            call(3, json!({ "repo": repo_s, "symbol": "big", "budget": 0 })),
+        ] {
+            writeln!(stdin, "{m}").unwrap();
+        }
+    }
+    drop(child.stdin.take());
+    let replies: Vec<Value> = BufReader::new(child.stdout.take().unwrap())
+        .lines()
+        .map(|l| serde_json::from_str(&l.unwrap()).unwrap())
+        .collect();
+    assert!(child.wait().unwrap().success());
+    let text = |id: u64| -> String {
+        let r = replies.iter().find(|r| r["id"] == id).unwrap();
+        r["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+
+    // Default budget (4000 tokens): cut, within budget, and marked.
+    let cut: Value = serde_json::from_str(&text(2)).unwrap();
+    assert!(text(2).len() <= 4000 * 4, "{} bytes", text(2).len());
+    assert_eq!(cut["truncated"], true, "{cut}");
+    assert!(cut["nodes_more"].as_u64().unwrap() > 0);
+
+    // `budget: 0` is the whole diagram.
+    let whole: Value = serde_json::from_str(&text(3)).unwrap();
+    assert!(whole.get("nodes_more").is_none(), "{whole}");
+    assert!(whole["nodes"].as_array().unwrap().len() > cut["nodes"].as_array().unwrap().len());
+}

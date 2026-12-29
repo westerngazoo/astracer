@@ -7,12 +7,14 @@
 //! code the viewers use; their `--json` is the schema-1 contract from
 //! `lcw-agent`, shared with the `lcw-mcp` server.
 
+mod budget;
 mod cache_cmd;
 mod export;
 mod flow;
 mod host_cmd;
 mod nav;
 
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -34,7 +36,8 @@ struct Cli {
 
     /// Approximate token budget for query output: lists (callers, callees,
     /// paths, entries...) shrink until the output fits, ending in a
-    /// `+N more` marker (`<list>_more` in JSON).
+    /// `+N more` marker (`<list>_more` in JSON). 0 = unlimited. `outline`
+    /// and `entries` default to 1500 when stdout is not a terminal.
     #[arg(long, global = true, value_name = "TOKENS")]
     budget: Option<usize>,
 
@@ -51,9 +54,6 @@ struct Cli {
     #[command(subcommand)]
     command: Command,
 }
-
-/// Default budget behind `--compact`.
-const COMPACT_BUDGET: usize = 1500;
 
 /// Output settings shared by every query command.
 #[derive(Debug, Clone, Copy)]
@@ -812,8 +812,17 @@ fn report_unsupported_language(e: &anyhow::Error) -> bool {
 
 fn run(cli: Cli) -> Result<()> {
     let log = cli.log.as_deref();
+    let unbounded = match cli.command {
+        Command::Outline(_) | Command::Entries(_) => budget::Unbounded::Yes,
+        _ => budget::Unbounded::No,
+    };
     let out = Out {
-        budget: cli.budget.or(cli.compact.then_some(COMPACT_BUDGET)),
+        budget: budget::effective(
+            cli.budget,
+            cli.compact,
+            unbounded,
+            std::io::stdout().is_terminal(),
+        ),
         compact_json: !cli.pretty,
     };
     match cli.command {
@@ -1262,7 +1271,9 @@ fn run_cfg(args: CfgArgs, log_override: Option<&str>, out: Out) -> Result<()> {
         }
     };
     if args.json {
-        out.print_json(&lcw_agent::cfg::control_flow_json(g, id, &cf))?;
+        out.print_json(&lcw_agent::cfg::control_flow_json_fit(
+            g, id, &cf, out.budget,
+        ))?;
     } else {
         print!("{}", nav::format_cfg(g, id, &cf));
     }
@@ -1621,10 +1632,17 @@ fn run_outline(args: OutlineArgs, log_override: Option<&str>, out: Out) -> Resul
         };
         let mut text = render(args.depth);
         if let Some(b) = out.budget {
+            let full_lines = text.lines().count();
             let mut d = args.depth.unwrap_or(4).min(4);
             while lcw_agent::estimate_tokens(&text) > b && d > 0 {
                 d -= 1;
                 text = render(Some(d));
+            }
+            let hidden = full_lines.saturating_sub(text.lines().count());
+            if hidden > 0 {
+                text.push_str(&format!(
+                    "… +{hidden} more line(s) collapsed by the token budget; narrow with --filter or --depth, or pass --budget 0 for everything\n"
+                ));
             }
         }
         print!("{text}");

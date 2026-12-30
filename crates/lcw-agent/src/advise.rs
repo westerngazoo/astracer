@@ -789,6 +789,30 @@ pub fn advise_json(findings: &[Finding], excluded_tests: bool, limit: usize) -> 
     with_schema(Value::Object(o))
 }
 
+/// Move each finding's `why` and `fix` into a `kinds` table keyed by `kind`,
+/// so an explanation shared by many findings is sent once (`lcw-mcp`; the CLI
+/// keeps them inline, which the editor extension reads). A finding whose text
+/// differs from its kind's entry keeps its own.
+pub fn hoist_kinds(mut v: Value) -> Value {
+    let mut kinds = Map::new();
+    let findings = v.get_mut("findings").and_then(Value::as_array_mut);
+    for f in findings.into_iter().flatten() {
+        let Some(o) = f.as_object_mut() else { continue };
+        let Some(kind) = o.get("kind").and_then(Value::as_str) else {
+            continue;
+        };
+        let text = json!({ "why": o.get("why"), "fix": o.get("fix") });
+        if *kinds.entry(kind.to_owned()).or_insert_with(|| text.clone()) == text {
+            o.remove("why");
+            o.remove("fix");
+        }
+    }
+    if let Some(o) = v.as_object_mut() {
+        o.insert("kinds".into(), Value::Object(kinds));
+    }
+    v
+}
+
 /// Compact text: one block per finding.
 pub fn advise_text(findings: &[Finding], limit: usize) -> String {
     let mut out = String::new();
@@ -826,4 +850,23 @@ pub fn advise_text(findings: &[Finding], limit: usize) -> String {
         let _ = writeln!(out, "\n... +{} more", findings.len() - limit);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hoisting_kinds_keeps_text_that_differs_from_its_kind() {
+        let v = json!({ "findings": [
+            { "kind": "a", "why": "w", "fix": "f" },
+            { "kind": "a", "why": "w", "fix": "f" },
+            { "kind": "a", "why": "other", "fix": "f" },
+        ] });
+        let out = hoist_kinds(v);
+        assert_eq!(out["kinds"], json!({ "a": { "why": "w", "fix": "f" } }));
+        assert_eq!(out["findings"][0], json!({ "kind": "a" }));
+        assert_eq!(out["findings"][1], json!({ "kind": "a" }));
+        assert_eq!(out["findings"][2]["why"], "other");
+    }
 }

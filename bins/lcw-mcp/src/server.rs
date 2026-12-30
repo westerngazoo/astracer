@@ -1,13 +1,14 @@
-//! Protocol handling and the tool implementations. Every tool answers with the
-//! same schema-1 JSON as the matching `lcw … --json` command (built by
-//! `lcw-agent`); the only difference is a default token budget, because MCP
-//! results land straight in the agent's context.
+//! Protocol handling and the tool implementations. Tools answer with what the
+//! matching `lcw` command prints (both built by `lcw-agent`): compact text for
+//! the navigation tools, schema-1 JSON otherwise or with `format: "json"`.
+//! Unlike the CLI there is a default token budget, because MCP results land
+//! straight in the agent's context.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use lcw_agent::json;
+use lcw_agent::{json, text};
 use lcw_agent::{Exclusions, LoadOptions, PathStyle, Repo};
 use lcw_config::Language;
 use lcw_core::{CodeGraph, NodeId};
@@ -119,8 +120,14 @@ impl Server {
             Ok(v) => (v, false),
             Err(ToolError(v)) => (v, true),
         };
+        // A tool that answers in text returns it as a bare string; every JSON
+        // result is an object.
+        let text = match value {
+            Value::String(s) => s,
+            v => v.to_string(),
+        };
         Ok(json!({
-            "content": [{ "type": "text", "text": value.to_string() }],
+            "content": [{ "type": "text", "text": text }],
             "isError": is_error,
         }))
     }
@@ -144,8 +151,19 @@ impl Server {
                 let id = find(g, req_str(args, "symbol")?)?;
                 let limit = opt_u64(args, "limit").unwrap_or(u64::MAX) as usize;
                 let external = opt_bool(args, "external").unwrap_or(false);
-                Ok(lcw_agent::fit_json(budget, |l| {
-                    json::explain(g, id, l.min(limit), external).unwrap_or(Value::Null)
+                if wants_json(args)? {
+                    return Ok(lcw_agent::fit_json(budget, |l| {
+                        json::explain(g, id, l.min(limit), external).unwrap_or(Value::Null)
+                    }));
+                }
+                let mut card = lcw_query::node_card(g, id)
+                    .ok_or_else(|| ToolError(json::error("failed", "symbol out of range")))?;
+                if !external {
+                    card.outputs.retain(|c| !c.external);
+                }
+                let longest = card.inputs.len().max(card.outputs.len()).min(limit);
+                Ok(text_result(budget, longest, |l| {
+                    text::format_card(g, &card, l)
                 }))
             }
             "callers" | "callees" => {
@@ -158,14 +176,22 @@ impl Server {
                 let depth = opt_u64(args, "depth").map_or(depth, |d| d as u32);
                 let width = opt_u64(args, "width").map_or(width, |w| w as usize);
                 let external = opt_bool(args, "external").unwrap_or(false);
-                Ok(lcw_agent::fit_json(budget, |l| {
+                let tree = |l: usize| {
                     let opts = CallTreeOptions {
                         direction: dir,
                         max_depth: depth,
                         max_children: width.min(l).max(1),
                         include_external: external,
                     };
-                    json::call_tree(g, &lcw_query::call_tree(g, id, &opts), dir, depth)
+                    lcw_query::call_tree(g, id, &opts)
+                };
+                if wants_json(args)? {
+                    return Ok(lcw_agent::fit_json(budget, |l| {
+                        json::call_tree(g, &tree(l), dir, depth)
+                    }));
+                }
+                Ok(text_result(budget, width, |w| {
+                    text::format_call_tree(g, &tree(w), dir)
                 }))
             }
             "impact" => {
@@ -173,7 +199,12 @@ impl Server {
                 let depth = opt_u64(args, "depth").map_or(3, |d| d as u32);
                 let imp = lcw_query::impact(g, id, depth)
                     .ok_or_else(|| ToolError(json::error("failed", "symbol out of range")))?;
-                Ok(lcw_agent::fit_json(budget, |l| json::impact(g, &imp, l)))
+                if wants_json(args)? {
+                    return Ok(lcw_agent::fit_json(budget, |l| json::impact(g, &imp, l)));
+                }
+                Ok(text_result(budget, imp.callers.len(), |l| {
+                    text::format_impact(g, &imp, l)
+                }))
             }
             "walk" => {
                 let id = find(g, req_str(args, "symbol")?)?;
@@ -190,7 +221,12 @@ impl Server {
                         "symbol is external: no code to walk",
                     ))
                 })?;
-                Ok(lcw_agent::fit_json(budget, |l| json::walk(g, &walk, l)))
+                if wants_json(args)? {
+                    return Ok(lcw_agent::fit_json(budget, |l| json::walk(g, &walk, l)));
+                }
+                Ok(text_result(budget, walk.steps.len(), |l| {
+                    text::format_walk(g, &walk, l)
+                }))
             }
             "span" => {
                 let id = find(g, req_str(args, "symbol")?)?;
@@ -329,7 +365,8 @@ impl Server {
                 let findings = lcw_agent::advise::advise_repo(repo, g, dim);
                 let excluded = opt_bool(args, "exclude_tests").unwrap_or(false);
                 Ok(lcw_agent::fit_json(budget, |l| {
-                    lcw_agent::advise::advise_json(&findings, excluded, limit.min(l))
+                    let v = lcw_agent::advise::advise_json(&findings, excluded, limit.min(l));
+                    lcw_agent::advise::hoist_kinds(v)
                 }))
             }
             _ => unreachable!("checked against tool_list"),
@@ -432,7 +469,7 @@ fn initialize(params: &Value) -> Value {
         "protocolVersion": version,
         "capabilities": { "tools": { "listChanged": false } },
         "serverInfo": { "name": "lcw-mcp", "version": env!("CARGO_PKG_VERSION") },
-        "instructions": "Livewalk call-graph navigation. Call `languages` first when unsure the repo's language is supported (`supported: []` means read files instead). Prefer `span` (exact file:start-end of a definition) and `explain` (callers/callees with call sites) over reading whole files; use `impact` before changing a function, `walk` to follow a process end to end, `search_symbol` when unsure of a name, `crates` for the workspace's crate structure, `api` for what a crate or module exposes (start here in a facade crate), `advise` (with `exclude_tests: true`) for ranked improvement findings. Every tool takes `repo` (absolute path). Results are schema-1 JSON; lists cut by the token budget carry `<list>_more: N` (a cut `cfg` diagram carries `truncated` and `nodes_more`); pass `budget: 0` only when you need the whole result.",
+        "instructions": "Livewalk call-graph navigation. Call `languages` first when unsure the repo's language is supported (`supported: []` means read files instead). Prefer `span` (exact file:start-end of a definition) and `explain` (callers/callees with call sites) over reading whole files; use `impact` before changing a function, `walk` to follow a process end to end, `search_symbol` when unsure of a name, `crates` for the workspace's crate structure, `api` for what a crate or module exposes (start here in a facade crate), `advise` (with `exclude_tests: true`) for ranked improvement findings. Every tool takes `repo` (absolute path). `explain`, `callers`, `callees`, `impact` and `walk` answer in compact text; pass `format: \"json\"` only when you need fields. Other results, and errors, are schema-1 JSON. A list cut by the token budget ends in `+N more` in text and carries `<list>_more: N` in JSON (a cut `cfg` diagram carries `truncated` and `nodes_more`); pass `budget: 0` only when you need the whole result.",
     })
 }
 
@@ -476,6 +513,29 @@ fn parse_entry_kind(s: &str) -> Option<EntryKind> {
     })
 }
 
+/// The `format` argument of the tools that can answer as text: `true` for
+/// `"json"`. Text is the default because it is the smaller answer.
+fn wants_json(args: &Value) -> Result<bool, ToolError> {
+    match args.get("format").map(Value::as_str) {
+        None => Ok(false),
+        Some(Some("text")) => Ok(false),
+        Some(Some("json")) => Ok(true),
+        Some(_) => Err(ToolError(json::error(
+            "bad_argument",
+            "format must be \"text\" or \"json\"",
+        ))),
+    }
+}
+
+/// A text result cut to the token budget, starting at `longest` list entries.
+fn text_result(
+    budget: Option<usize>,
+    longest: usize,
+    render: impl FnMut(usize) -> String,
+) -> Value {
+    Value::String(lcw_agent::fit_text(budget, longest, render))
+}
+
 fn req_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, ToolError> {
     args.get(key).and_then(Value::as_str).ok_or_else(|| {
         ToolError(json::error(
@@ -498,13 +558,14 @@ fn tool_list() -> Vec<Value> {
     let common = json!({
         "repo": { "type": "string", "description": "Absolute path to the repository root." },
         "language": { "type": "string", "enum": ["rust", "typescript", "python", "go", "cpp"], "description": "Source language (default: livewalk.toml, else rust)." },
-        "budget": { "type": "integer", "minimum": 0, "description": "Approximate max tokens for the result (default 4000, 0 = unlimited). Cut lists get `<list>_more`." },
+        "budget": { "type": "integer", "minimum": 0, "description": "Approximate max tokens for the result (default 4000, 0 = unlimited). Cut lists end in `+N more` (JSON: `<list>_more`)." },
         "refresh": { "type": "boolean", "description": "Force a re-analysis instead of using the cached graph." },
         "absolute_paths": { "type": "boolean", "description": "Return absolute file paths instead of paths relative to `repo`." },
         "exclude_tests": { "type": "boolean", "description": "Leave out test code (#[test], #[cfg(test)], tests/, test_*.py, *_test.go, *.test.ts) and, unless `keep_examples`, examples/ and benches/." },
         "keep_examples": { "type": "boolean", "description": "With `exclude_tests`, keep examples/ and benches/." },
     });
     let symbol = json!({ "type": "string", "description": "Symbol: a qualified name or a unique part of one (e.g. `Engine::analyze`). Ambiguous or unknown names return candidates." });
+    let format = json!({ "type": "string", "enum": ["text", "json"], "description": "Default `text` (smaller); `json` for fields." });
     let tool = |name: &str, desc: &str, extra: Value, required: &[&str]| -> Value {
         let mut props = common.as_object().cloned().unwrap_or_default();
         if let Value::Object(m) = extra {
@@ -531,31 +592,31 @@ fn tool_list() -> Vec<Value> {
         tool(
             "explain",
             "One symbol's card: definition location and span, metrics, direct callers and callees with call sites.",
-            json!({ "symbol": symbol, "limit": { "type": "integer", "minimum": 1, "description": "Max callers/callees per side." }, "external": { "type": "boolean", "description": "List external/unresolved callees too (otherwise only counted in `callees_external`)." } }),
+            json!({ "symbol": symbol, "format": format, "limit": { "type": "integer", "minimum": 1, "description": "Max callers/callees per side." }, "external": { "type": "boolean", "description": "List external/unresolved callees too (otherwise only counted in `callees_external`)." } }),
             &["symbol"],
         ),
         tool(
             "callers",
             "Who calls this symbol: a caller tree (default depth 1) with the call-site file:line of each call.",
-            json!({ "symbol": symbol, "depth": { "type": "integer", "minimum": 1 }, "width": { "type": "integer", "minimum": 1, "description": "Max children per node." } }),
+            json!({ "symbol": symbol, "format": format, "depth": { "type": "integer", "minimum": 1 }, "width": { "type": "integer", "minimum": 1, "description": "Max children per node." } }),
             &["symbol"],
         ),
         tool(
             "callees",
             "What this symbol calls, in call order: a callee tree (default depth 3) with call sites.",
-            json!({ "symbol": symbol, "depth": { "type": "integer", "minimum": 1 }, "width": { "type": "integer", "minimum": 1 }, "external": { "type": "boolean", "description": "Include external/unresolved targets." } }),
+            json!({ "symbol": symbol, "format": format, "depth": { "type": "integer", "minimum": 1 }, "width": { "type": "integer", "minimum": 1 }, "external": { "type": "boolean", "description": "Include external/unresolved targets." } }),
             &["symbol"],
         ),
         tool(
             "impact",
             "Blast radius before a change: transitive callers up to `depth` (default 3) with counts per depth, files touched, entry points reached, and file:line + call site per caller.",
-            json!({ "symbol": symbol, "depth": { "type": "integer", "minimum": 1 } }),
+            json!({ "symbol": symbol, "format": format, "depth": { "type": "integer", "minimum": 1 } }),
             &["symbol"],
         ),
         tool(
             "walk",
-            "Guided walkthrough from a symbol: the route the code runs as ordered `steps` (one per function, in call order), each with `at`, `depth`, `parent` (index of its caller step) and `site`; repeats and trivial leaves are listed in the caller's `folded`, and external calls only counted in `folded_external`. `cut` counts steps past `max_steps` (default 40). Read a process end to end, then `span` the steps you need.",
-            json!({ "symbol": symbol, "max_steps": { "type": "integer", "minimum": 1 }, "depth": { "type": "integer", "minimum": 1, "description": "Call levels to follow (default 6)." } }),
+            "Guided walkthrough from a symbol: the route the code runs as ordered steps, one per function in call order, indented by depth, with definition and call site; repeats and trivial leaves are folded into the caller. `max_steps` defaults to 40. With `format: json`: `steps` with `at`, `depth`, `parent`, `site`, `folded`, `folded_external`, and `cut`. Read a process end to end, then `span` the steps you need.",
+            json!({ "symbol": symbol, "format": format, "max_steps": { "type": "integer", "minimum": 1 }, "depth": { "type": "integer", "minimum": 1, "description": "Call levels to follow (default 6)." } }),
             &["symbol"],
         ),
         tool(
@@ -626,7 +687,7 @@ fn tool_list() -> Vec<Value> {
         ),
         tool(
             "advise",
-            "Ranked improvement findings (P0 first), each with dimension, `at` file:line, evidence numbers, why and fix: async fns blocking on sync I/O (aggregated per crate), N+1 I/O in loops, I/O hot paths, god types, oversized files, crate rebuild blast radius, crates no binary ships, cross-module cycles, missing timeouts / limits. Use with `exclude_tests: true`.",
+            "Ranked improvement findings (P0 first), each with dimension, `at` file:line, evidence numbers; why and fix are listed once per `kind` under `kinds`: async fns blocking on sync I/O (aggregated per crate), N+1 I/O in loops, I/O hot paths, god types, oversized files, crate rebuild blast radius, crates no binary ships, cross-module cycles, missing timeouts / limits. Use with `exclude_tests: true`.",
             json!({
                 "dimension": { "type": "string", "enum": ["perf", "composability", "incrementality", "scalability", "all"] },
                 "limit": { "type": "integer", "minimum": 1, "description": "Max findings (default 25)." },

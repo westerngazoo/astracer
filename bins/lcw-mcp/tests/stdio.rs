@@ -73,22 +73,34 @@ fn initialize_list_and_call_tools_over_stdio() {
         json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "test", "version": "0" } } }),
         json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
         json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
-        call(3, "explain", json!({ "repo": repo_s, "symbol": "helper" })),
+        call(
+            3,
+            "explain",
+            json!({ "repo": repo_s, "symbol": "helper", "format": "json" }),
+        ),
         call(
             4,
             "span",
             json!({ "repo": repo_s, "symbol": "inc", "code": true }),
         ),
-        call(5, "impact", json!({ "repo": repo_s, "symbol": "helper" })),
+        call(
+            5,
+            "impact",
+            json!({ "repo": repo_s, "symbol": "helper", "format": "json" }),
+        ),
         call(6, "explain", json!({ "repo": repo_s, "symbol": "helpr" })),
         json!({ "jsonrpc": "2.0", "id": 7, "method": "no/such" }),
         call(8, "flow", json!({ "repo": repo_s, "to": "helper" })),
         call(
             9,
             "impact",
-            json!({ "repo": repo_s, "symbol": "helper", "exclude_tests": true }),
+            json!({ "repo": repo_s, "symbol": "helper", "format": "json", "exclude_tests": true }),
         ),
-        call(10, "walk", json!({ "repo": repo_s, "symbol": "twice" })),
+        call(
+            10,
+            "walk",
+            json!({ "repo": repo_s, "symbol": "twice", "format": "json" }),
+        ),
         call(11, "languages", json!({ "repo": repo_s })),
         call(12, "languages", json!({ "repo": java_s })),
         call(13, "span", json!({ "repo": java_s, "symbol": "A" })),
@@ -297,7 +309,7 @@ fn paths_are_repo_relative_unless_absolute_paths() {
         call(
             4,
             "explain",
-            json!({ "repo": repo_s, "symbol": "helper", "absolute_paths": true }),
+            json!({ "repo": repo_s, "symbol": "helper", "absolute_paths": true, "format": "json" }),
         ),
     ];
     let replies = exchange(&cache, &msgs);
@@ -321,6 +333,107 @@ fn paths_are_repo_relative_unless_absolute_paths() {
     let (explain, err) = tool_json(&replies, 4);
     assert!(!err, "{explain}");
     assert_eq!(explain["at"], format!("{abs_file}:6"));
+
+    let _ = std::fs::remove_dir_all(repo.parent().unwrap());
+}
+
+/// The five navigation tools answer in the CLI's compact text by default,
+/// JSON on request; errors stay JSON.
+#[test]
+fn navigation_tools_answer_in_text_unless_format_json() {
+    let (repo, cache) = fixture();
+    let repo_s = repo.to_string_lossy().into_owned();
+    let tools = ["explain", "callers", "callees", "impact", "walk"];
+    let mut msgs = Vec::new();
+    for (i, name) in (0u64..).zip(tools) {
+        let symbol = if i == 2 || i == 4 { "twice" } else { "helper" };
+        let base = json!({ "repo": repo_s, "symbol": symbol });
+        let mut as_json = base.clone();
+        as_json["format"] = json!("json");
+        msgs.push(call(i * 2 + 1, name, base));
+        msgs.push(call(i * 2 + 2, name, as_json));
+    }
+    msgs.push(call(
+        20,
+        "explain",
+        json!({ "repo": repo_s, "symbol": "helper", "format": "yaml" }),
+    ));
+    let replies = exchange(&cache, &msgs);
+    let text = |id: u64| -> &str {
+        let r = replies.iter().find(|r| r["id"] == id).unwrap();
+        r["result"]["content"][0]["text"].as_str().unwrap()
+    };
+
+    let heads = [
+        "helper\n  kind:",
+        "callers of ",
+        "calls from ",
+        "impact of ",
+        "walk from ",
+    ];
+    for (i, (name, head)) in (0u64..).zip(tools.into_iter().zip(heads)) {
+        let t = text(i * 2 + 1);
+        assert!(t.contains(head), "{name}: {t}");
+        assert!(serde_json::from_str::<Value>(t).is_err(), "{name}: {t}");
+        let (v, err) = tool_json(&replies, i * 2 + 2);
+        assert!(!err, "{name}: {v}");
+        assert_eq!(v["schema"], 1, "{name}: {v}");
+    }
+    let (bad, err) = tool_json(&replies, 20);
+    assert!(err && bad["error"] == "bad_argument", "{bad}");
+
+    let _ = std::fs::remove_dir_all(repo.parent().unwrap());
+}
+
+/// Text results are cut by the same budget, ending in a `+N more` marker.
+#[test]
+fn text_results_honor_the_token_budget() {
+    let (repo, cache) = fixture();
+    let mut src = String::from("pub fn hub() {}\n");
+    for i in 0..60 {
+        src.push_str(&format!("pub fn caller{i}() {{\n    hub();\n}}\n"));
+    }
+    std::fs::write(repo.join("src/hub.rs"), src).unwrap();
+    let repo_s = repo.to_string_lossy().into_owned();
+    let args = |budget: u64| json!({ "repo": repo_s, "symbol": "hub", "budget": budget });
+    let replies = exchange(
+        &cache,
+        &[call(1, "explain", args(200)), call(2, "explain", args(0))],
+    );
+    let text = |id: u64| -> &str {
+        let r = replies.iter().find(|r| r["id"] == id).unwrap();
+        r["result"]["content"][0]["text"].as_str().unwrap()
+    };
+    assert!(text(1).len() <= 200 * 4, "{}", text(1));
+    assert!(text(1).contains(" more"), "{}", text(1));
+    assert!(text(2).len() > text(1).len() && !text(2).contains("... +"));
+
+    let _ = std::fs::remove_dir_all(repo.parent().unwrap());
+}
+
+#[test]
+fn advise_lists_each_kinds_why_and_fix_once() {
+    let (repo, cache) = fixture();
+    // Two loops doing one read per element: two findings of one kind.
+    let mut src = String::new();
+    for name in ["one", "two"] {
+        src.push_str(&format!(
+            "pub fn {name}(ids: Vec<u32>) {{\n    for id in ids {{\n        std::fs::read(id.to_string()).unwrap();\n    }}\n}}\n"
+        ));
+    }
+    std::fs::write(repo.join("src/loops.rs"), src).unwrap();
+    let repo_s = repo.to_string_lossy().into_owned();
+    let replies = exchange(&cache, &[call(1, "advise", json!({ "repo": repo_s }))]);
+    let (v, err) = tool_json(&replies, 1);
+    assert!(!err, "{v}");
+    let findings = v["findings"].as_array().unwrap();
+    assert!(findings.len() >= 2, "{v}");
+    for f in findings {
+        assert!(f.get("why").is_none() && f.get("fix").is_none(), "{v}");
+        let kind = f["kind"].as_str().unwrap();
+        assert!(v["kinds"][kind]["why"].is_string(), "{v}");
+        assert!(v["kinds"][kind]["fix"].is_string(), "{v}");
+    }
 
     let _ = std::fs::remove_dir_all(repo.parent().unwrap());
 }

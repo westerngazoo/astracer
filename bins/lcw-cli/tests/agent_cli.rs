@@ -701,3 +701,40 @@ fn mixed_repo_is_supported_and_names_the_uncovered_part() {
     assert!(err.contains("rust (1 file)"), "{err}");
     assert!(err.contains("--language"), "{err}");
 }
+
+/// `n` one-line functions spread over modules, so a bare `outline` is far
+/// above the default cap.
+fn write_big_module(f: &Fixture, n: usize) {
+    let mut src = String::new();
+    for i in 0..n {
+        src.push_str(&format!("pub mod m{i} {{ pub fn f{i}() {{}} }}\n"));
+    }
+    std::fs::write(f.repo.join("src/big.rs"), src).unwrap();
+}
+
+#[test]
+fn outline_and_entries_are_capped_when_piped_and_budget_zero_lifts_it() {
+    let f = Fixture::new("cap");
+    write_big_module(&f, 400);
+
+    // The harness captures stdout, so it is not a terminal: the default cap applies.
+    let capped = stdout(&f.lcw(&["outline"]));
+    assert!(capped.len() < 8 * 1024, "{} bytes", capped.len());
+    assert!(
+        capped.contains("more line(s) collapsed by the token budget"),
+        "{capped}"
+    );
+
+    let whole = stdout(&f.lcw(&["outline", "--budget", "0"]));
+    assert!(whole.len() > 16 * 1024, "{} bytes", whole.len());
+    assert!(!whole.contains("collapsed by the token budget"));
+
+    // An explicit budget still wins over the default.
+    let tiny = stdout(&f.lcw(&["outline", "--budget", "100"]));
+    assert!(
+        tiny.len() < capped.len(),
+        "{} vs {}",
+        tiny.len(),
+        capped.len()
+    );
+}

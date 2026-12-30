@@ -1,13 +1,13 @@
 //! # lcw-agent
 //!
-//! The **agent-facing contract** shared by `lcw … --json` and the `lcw-mcp`
-//! server, so an AI coding agent gets byte-for-byte the same answer from
-//! either:
+//! The **agent-facing contract** shared by `lcw` and the `lcw-mcp` server, so
+//! an AI coding agent gets the same answer from either:
 //!
 //! * [`load`] — resolve config, then serve the graph from a fresh
 //!   `graph.sqlite` (no parse) or re-analyze when sources changed; paths are
 //!   rewritten once for display (relative to the repo root, or absolute).
 //! * [`json`] — the versioned (`"schema": 1`) JSON views of every query.
+//! * [`text`] — the text views both front ends print.
 //! * [`fit_json`] / [`fit_text`] — token budgets: shrink list limits until the
 //!   output fits, marking cut lists with `<list>_more: N` / `+N more`.
 //!
@@ -17,6 +17,7 @@ pub mod advise;
 pub mod cfg;
 pub mod crates;
 pub mod json;
+pub mod text;
 
 use std::path::{Path, PathBuf};
 

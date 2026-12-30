@@ -2,8 +2,8 @@
 
 `lcw` (CLI) and `lcw-mcp` (MCP server) answer structural questions about a
 codebase from its call graph, so an agent can jump to the exact lines it needs
-instead of reading whole files. Both return the same JSON (`"schema": 1`),
-built by one crate (`lcw-agent`) on top of `lcw-query`.
+instead of reading whole files. Both give the same answers (compact text
+or `"schema": 1` JSON), built by one crate (`lcw-agent`) on top of `lcw-query`.
 
 ## Install
 
@@ -87,12 +87,17 @@ before changing a signature. Read the returned range, not the whole file.
 - CLI paths (text and JSON) are relative to the analyzed repository root,
   whatever the current directory: `lcw span X --path /abs/repo` prints
   `src/lib.rs:10-20`, not an absolute or `../`-prefixed path. Pass
-  `--absolute-paths` to get absolute paths instead. (The MCP server always
-  returns absolute paths, see below.)
+  `--absolute-paths` to get absolute paths instead. The MCP server does the
+  same, with `absolute_paths: true` as the opt-out (see below).
 - `--budget <tokens>` shrinks lists until the output fits (about 4 bytes per
   token); a cut list gets a sibling `"<list>_more": N` in JSON and
   `... +N more` in text. `--compact` = a 1500-token budget. Both are global
-  flags: `lcw --compact explain X --json`.
+  flags: `lcw --compact explain X --json`. `--budget 0` is unlimited.
+  `outline` and `entries` print the whole repository when unbounded (`outline`
+  is about 57k tokens on a mid-size repo), so when stdout is not a terminal
+  (an agent's pipe) they default to 1500 tokens. An outline that does not fit
+  collapses deeper scopes and ends with `… +N more line(s) collapsed`; narrow
+  with `--filter` or `--depth`, or pass `--budget 0` for everything.
 - JSON is single-line; add the global `--pretty` to indent it for humans.
 - `lcw flow X --snippets` prints each hop's source under it,
   numbered and clipped to `--snippet-lines` (default 15); add `--json` to get
@@ -135,13 +140,21 @@ reused).
 ## MCP server
 
 `lcw-mcp` speaks MCP over stdio (newline-delimited JSON-RPC: `initialize`,
-`tools/list`, `tools/call`). Every tool takes `repo` (absolute path) plus
+`tools/list`, `tools/call`).
+
+`explain`, `callers`, `callees`, `impact` and `walk` answer in the same compact
+text the CLI prints (several times smaller than the JSON); pass
+`format: "json"` when you need fields. The other tools, and every error,
+answer in schema-1 JSON. A text list cut by the budget ends in `+N more`.
+
+Every tool takes `repo` (absolute path) plus
 optional `language` (`rust`, `typescript`, `python`, `go`, `cpp`), `budget`
 (default 4000 tokens, `0` = unlimited), `refresh` (force re-analysis) and
 `exclude_tests` / `keep_examples` (drop test / example code). It
 keeps each repo's graph in memory and re-checks source mtimes at most every
 2 seconds, so repeated questions are answered from memory. Paths in results
-are absolute. Set `LCW_MCP_LOG=info` to log tool timings to stderr.
+are relative to `repo`; pass `absolute_paths: true` for absolute ones. Set
+`LCW_MCP_LOG=info` to log tool timings to stderr.
 
 Tools: `languages` (`{repo}` only; the same JSON as `lcw languages --json`),
 `explain`, `callers`, `callees`, `impact`, `span`, `flow`, `outline`,
@@ -175,7 +188,10 @@ Nodes are `entry`, `exit`, `block`, `branch`, `loop`, `return`, `panic`, each
 with `lines`, a `label` (condition, pattern, returned value), the `calls`
 written in it and their graph `callees`; edges are `next`, `true`, `false`,
 `arm` (with the pattern), `back`, `break`, `continue` and `error` (a `?`).
-Another language answers `unavailable` (exit 2).
+Another language answers `unavailable` (exit 2). A diagram over the token
+budget (MCP default 4000) keeps its first boxes and the edges between them and
+says so: `"truncated": true` and `"nodes_more": N`. Pass `budget: 0` (or
+`--budget 0`) for the whole diagram.
 
 `advise` (CLI `lcw advise [path] [--dimension perf|composability|incrementality|scalability|all] [--exclude-tests] [--limit N] [--json]`)
 returns ranked findings: `{"schema":1,"counts":{"P0":2,"P1":13,"P2":5},"findings":[…]}`,
@@ -184,7 +200,9 @@ each finding `{priority, dimension, kind, title, at, symbol?, evidence:{…}, si
 `sites`), `n_plus_one`, `hot_io_path`, `god_type`, `crate_blast_radius`,
 `cycle` (only cross-scope cycles; plain recursion is left out),
 `clone_in_loop`, `big_file`, `crate_not_shipped`, `no_http_timeout`,
-`server_limits`, `unbounded_channel`. Pass `exclude_tests: true` so test
+`server_limits`, `unbounded_channel`. The MCP tool sends `why` and `fix` once
+per kind, in a `kinds` table (`{"kinds":{"n_plus_one":{"why","fix"}}}`), not on
+each finding; the CLI keeps them on each finding. Pass `exclude_tests: true` so test
 helpers do not dominate the hot paths. The budget cuts `findings` (with
 `findings_more`).
 

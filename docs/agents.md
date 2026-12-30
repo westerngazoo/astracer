@@ -2,8 +2,8 @@
 
 `lcw` (CLI) and `lcw-mcp` (MCP server) answer structural questions about a
 codebase from its call graph, so an agent can jump to the exact lines it needs
-instead of reading whole files. Both return the same JSON (`"schema": 1`),
-built by one crate (`lcw-agent`) on top of `lcw-query`.
+instead of reading whole files. Both give the same answers (compact text
+or `"schema": 1` JSON), built by one crate (`lcw-agent`) on top of `lcw-query`.
 
 ## Install
 
@@ -140,7 +140,14 @@ reused).
 ## MCP server
 
 `lcw-mcp` speaks MCP over stdio (newline-delimited JSON-RPC: `initialize`,
-`tools/list`, `tools/call`). Every tool takes `repo` (absolute path) plus
+`tools/list`, `tools/call`).
+
+`explain`, `callers`, `callees`, `impact` and `walk` answer in the same compact
+text the CLI prints (several times smaller than the JSON); pass
+`format: "json"` when you need fields. The other tools, and every error,
+answer in schema-1 JSON. A text list cut by the budget ends in `+N more`.
+
+Every tool takes `repo` (absolute path) plus
 optional `language` (`rust`, `typescript`, `python`, `go`, `cpp`), `budget`
 (default 4000 tokens, `0` = unlimited), `refresh` (force re-analysis) and
 `exclude_tests` / `keep_examples` (drop test / example code). It
@@ -193,7 +200,9 @@ each finding `{priority, dimension, kind, title, at, symbol?, evidence:{…}, si
 `sites`), `n_plus_one`, `hot_io_path`, `god_type`, `crate_blast_radius`,
 `cycle` (only cross-scope cycles; plain recursion is left out),
 `clone_in_loop`, `big_file`, `crate_not_shipped`, `no_http_timeout`,
-`server_limits`, `unbounded_channel`. Pass `exclude_tests: true` so test
+`server_limits`, `unbounded_channel`. The MCP tool sends `why` and `fix` once
+per kind, in a `kinds` table (`{"kinds":{"n_plus_one":{"why","fix"}}}`), not on
+each finding; the CLI keeps them on each finding. Pass `exclude_tests: true` so test
 helpers do not dominate the hot paths. The budget cuts `findings` (with
 `findings_more`).
 

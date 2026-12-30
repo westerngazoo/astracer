@@ -1,8 +1,7 @@
 //! # lcw-agent
 //!
-//! The **agent-facing contract** shared by `lcw … --json` and the `lcw-mcp`
-//! server, so an AI coding agent gets byte-for-byte the same answer from
-//! either:
+//! The **agent-facing contract** shared by `lcw` and the `lcw-mcp` server, so
+//! an AI coding agent gets the same answer from either:
 //!
 //! * [`load`] — resolve config, then serve the graph from a fresh
 //!   `graph.sqlite` (no parse) or re-analyze when sources changed; paths are

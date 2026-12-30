@@ -16,12 +16,14 @@ use std::path::Path;
 
 use lcw_core::{
     AdapterError, CodeGraph, Edge, EdgeKind, FileId, Node, NodeFlags, NodeId, NodeKind, NodeStats,
-    SourceFile, SourceSpan,
+    ResolveContext, SourceFile, SourceSpan,
 };
 use tree_sitter::{Node as TsNode, Parser, Tree};
 
 /// Parse a batch of Python files into a single call graph.
-pub fn parse_python(files: &[SourceFile]) -> Result<CodeGraph, AdapterError> {
+///
+/// Module names come from each file's path relative to `ctx.root`.
+pub fn parse_python(files: &[SourceFile], ctx: &ResolveContext) -> Result<CodeGraph, AdapterError> {
     let mut parser = Parser::new();
     parser
         .set_language(&tree_sitter_python::LANGUAGE.into())
@@ -37,7 +39,7 @@ pub fn parse_python(files: &[SourceFile]) -> Result<CodeGraph, AdapterError> {
                 message: "tree-sitter produced no tree".into(),
             })?;
         let file = graph.intern_file(sf.path.clone());
-        let module_base = module_path_from(&sf.path);
+        let module_base = module_path_from(ctx.relative(&sf.path));
         parsed.push(Parsed {
             file,
             text: sf.text.clone(),

@@ -7,7 +7,7 @@ mod extract;
 
 pub use extract::module_path_from;
 
-use lcw_core::{AdapterError, CodeGraph, LanguageAdapter, SourceFile};
+use lcw_core::{AdapterError, CodeGraph, LanguageAdapter, ResolveContext, SourceFile};
 
 /// C++ front end backed by tree-sitter.
 #[derive(Debug, Default, Clone, Copy)]
@@ -29,7 +29,15 @@ impl LanguageAdapter for CppTreeSitterAdapter {
     }
 
     fn parse(&self, files: &[SourceFile]) -> Result<CodeGraph, AdapterError> {
-        extract::parse_cpp(files)
+        self.parse_with(files, &ResolveContext::default())
+    }
+
+    fn parse_with(
+        &self,
+        files: &[SourceFile],
+        ctx: &ResolveContext,
+    ) -> Result<CodeGraph, AdapterError> {
+        extract::parse_cpp(files, ctx)
     }
 }
 

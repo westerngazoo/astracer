@@ -2,7 +2,7 @@
 //! (Principle I). Swapping tree-sitter for a semantic rust-analyzer backend is
 //! just a different `LanguageAdapter` impl behind this trait.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::control_flow::ControlFlow;
 use crate::fragment::FileFragment;
@@ -16,6 +16,20 @@ pub struct ResolveContext<'a> {
     /// The workspace's crates and their dependencies (Rust). A call never
     /// binds to a crate the caller's crate does not depend on.
     pub crates: Option<&'a CrateGraph>,
+    /// The analyzed repository root. Adapters that derive module names from
+    /// file paths (Python, TypeScript, C++) strip it so a name never carries
+    /// the absolute location of the checkout.
+    pub root: Option<&'a Path>,
+}
+
+impl ResolveContext<'_> {
+    /// `path` relative to [`root`](Self::root), or `path` itself when there is
+    /// no root or `path` lies outside it.
+    pub fn relative<'p>(&self, path: &'p Path) -> &'p Path {
+        self.root
+            .and_then(|root| path.strip_prefix(root).ok())
+            .unwrap_or(path)
+    }
 }
 
 /// Errors an adapter can raise. Parsing is best-effort: an adapter should
@@ -105,5 +119,36 @@ pub trait LanguageAdapter: Send + Sync {
     fn control_flow(&self, source: &str, name: &str, near_line: u32) -> Option<ControlFlow> {
         let _ = (source, name, near_line);
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relative_strips_the_root() {
+        let root = Path::new("/home/u/proj");
+        let ctx = ResolveContext {
+            root: Some(root),
+            ..Default::default()
+        };
+        assert_eq!(
+            ctx.relative(Path::new("/home/u/proj/pkg/mod.py")),
+            Path::new("pkg/mod.py")
+        );
+    }
+
+    #[test]
+    fn relative_keeps_paths_outside_the_root_or_without_one() {
+        let ctx = ResolveContext {
+            root: Some(Path::new("/home/u/proj")),
+            ..Default::default()
+        };
+        // A sibling that merely shares a string prefix is not inside the root.
+        let outside = Path::new("/home/u/project2/app.py");
+        assert_eq!(ctx.relative(outside), outside);
+        let rel = Path::new("pkg/mod.py");
+        assert_eq!(ResolveContext::default().relative(rel), rel);
     }
 }

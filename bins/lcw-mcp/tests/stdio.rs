@@ -3,15 +3,21 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::{json, Value};
 
 fn fixture() -> (std::path::PathBuf, std::path::PathBuf) {
+    // Tests run in parallel and the clock can hand two of them the same
+    // timestamp, so a counter keeps their directories apart.
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let base = std::env::temp_dir().join(format!("lcw-mcp-test-{}-{nanos}", std::process::id()));
+    let name = format!("lcw-mcp-test-{}-{nanos}-{n}", std::process::id());
+    let base = std::env::temp_dir().join(name);
     let repo = base.join("repo");
     std::fs::create_dir_all(repo.join("src")).unwrap();
     std::fs::write(
